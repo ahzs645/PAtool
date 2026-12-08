@@ -33,7 +33,8 @@
     "dependencies:build": "npm run toolkit:build && npm run document-kit:build",
     "prebuild": "npm run document-kit:build",
     "pretest": "npm run dependencies:build",
-    "test:report-docx": "node scripts/check_report_docx.mjs"
+    "test:report-docx": "node scripts/check_report_docx.mjs",
+    "test:shared-maps": "node scripts/check_shared_maps.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",

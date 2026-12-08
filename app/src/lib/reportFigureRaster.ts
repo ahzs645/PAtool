@@ -1,3 +1,4 @@
+import { renderRasterTileSnapshot } from "@pgmaps/geo-toolkit/map/raster-snapshot";
 import type {
   ReportDocument,
   ReportDocumentBlock,
@@ -66,7 +67,6 @@ async function svgToPngAsset(block: FigureBlock): Promise<ReportDocumentDocxFigu
 }
 
 const MAP = { left: 70, top: 76, width: 580, height: 220 };
-const TILE_SIZE = 256;
 
 function escapeXml(value: string): string {
   return value
@@ -74,15 +74,6 @@ function escapeXml(value: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-}
-
-function lonToWorldX(longitude: number, zoom: number): number {
-  return ((longitude + 180) / 360) * TILE_SIZE * 2 ** zoom;
-}
-
-function latToWorldY(latitude: number, zoom: number): number {
-  const sin = Math.sin((Math.max(-85.05112878, Math.min(85.05112878, latitude)) * Math.PI) / 180);
-  return (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * TILE_SIZE * 2 ** zoom;
 }
 
 function shortLabel(value: string, max = 22): string {
@@ -104,101 +95,12 @@ function sensorMetricById(summary: ReportNetworkSummary): Map<string, ReportSens
   return new Map(summary.sensorMetrics.map((metric) => [metric.sensorId, metric]));
 }
 
-function imageFromUrl(url: string, timeoutMs = 8000): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const timer = window.setTimeout(() => {
-      image.onload = null;
-      image.onerror = null;
-      reject(new Error(`Timed out loading map tile: ${url}`));
-    }, timeoutMs);
-    image.crossOrigin = "anonymous";
-    image.decoding = "async";
-    image.onload = () => {
-      window.clearTimeout(timer);
-      resolve(image);
-    };
-    image.onerror = () => {
-      window.clearTimeout(timer);
-      reject(new Error(`Failed to load map tile: ${url}`));
-    };
-    image.src = url;
-  });
-}
-
-function canvasDataUrl(canvas: HTMLCanvasElement): Promise<string> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new Error("Failed to create map tile mosaic."));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error("Failed to encode map tile mosaic."));
-      reader.readAsDataURL(blob);
-    }, "image/png");
-  });
-}
-
-function chooseMapZoom(points: readonly { latitude: number; longitude: number }[]): number {
-  for (let zoom = 15; zoom >= 3; zoom -= 1) {
-    const xs = points.map((point) => lonToWorldX(point.longitude, zoom));
-    const ys = points.map((point) => latToWorldY(point.latitude, zoom));
-    const spanX = Math.max(...xs) - Math.min(...xs);
-    const spanY = Math.max(...ys) - Math.min(...ys);
-    if (spanX <= MAP.width * 0.72 && spanY <= MAP.height * 0.68) return zoom;
-  }
-  return 3;
-}
-
-async function buildOsmTileMosaic(points: readonly { latitude: number; longitude: number }[]) {
-  const zoom = chooseMapZoom(points);
-  const xs = points.map((point) => lonToWorldX(point.longitude, zoom));
-  const ys = points.map((point) => latToWorldY(point.latitude, zoom));
-  const centerX = (Math.min(...xs) + Math.max(...xs)) / 2;
-  const centerY = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const viewportX = centerX - MAP.width / 2;
-  const viewportY = centerY - MAP.height / 2;
-  const scale = 2;
-  const canvas = document.createElement("canvas");
-  canvas.width = MAP.width * scale;
-  canvas.height = MAP.height * scale;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Canvas 2D context is unavailable.");
-
-  context.fillStyle = "#edf2f7";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  const minTileX = Math.floor(viewportX / TILE_SIZE);
-  const maxTileX = Math.floor((viewportX + MAP.width) / TILE_SIZE);
-  const minTileY = Math.floor(viewportY / TILE_SIZE);
-  const maxTileY = Math.floor((viewportY + MAP.height) / TILE_SIZE);
-  const tileLimit = 2 ** zoom;
-  const tileTasks: Promise<void>[] = [];
-
-  for (let tileY = minTileY; tileY <= maxTileY; tileY += 1) {
-    if (tileY < 0 || tileY >= tileLimit) continue;
-    for (let tileX = minTileX; tileX <= maxTileX; tileX += 1) {
-      const wrappedX = ((tileX % tileLimit) + tileLimit) % tileLimit;
-      const x = (tileX * TILE_SIZE - viewportX) * scale;
-      const y = (tileY * TILE_SIZE - viewportY) * scale;
-      const url = `https://tile.openstreetmap.org/${zoom}/${wrappedX}/${tileY}.png`;
-      tileTasks.push(imageFromUrl(url).then((image) => {
-        context.drawImage(image, x, y, TILE_SIZE * scale, TILE_SIZE * scale);
-      }).catch((error) => {
-        console.warn(error);
-      }));
-    }
-  }
-
-  await Promise.all(tileTasks);
+function withoutBasemap(block: FigureBlock): FigureBlock {
+  const note = "Basemap unavailable; displaying the coordinate plot.";
   return {
-    imageDataUrl: await canvasDataUrl(canvas),
-    zoom,
-    project: (latitude: number, longitude: number) => ({
-      x: MAP.left + lonToWorldX(longitude, zoom) - viewportX,
-      y: MAP.top + latToWorldY(latitude, zoom) - viewportY,
-    }),
+    ...block,
+    caption: `${block.caption} ${note}`,
+    altText: `${block.altText} ${note}`,
   };
 }
 
@@ -221,12 +123,30 @@ async function basemapSensorFigure(
   if (!points.length) return block;
 
   try {
-    const mosaic = await buildOsmTileMosaic(points);
+    const mosaic = await renderRasterTileSnapshot(
+      points.map((point) => [point.longitude, point.latitude] as const),
+      {
+        width: MAP.width,
+        height: MAP.height,
+        scale: 2,
+        minZoom: 0,
+        maxZoom: 15,
+        paddingRatio: { x: 0.72, y: 0.68 },
+        background: "#edf2f7",
+        timeoutMs: 8000,
+        tileUrl: ({ x, y, z }) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+      },
+    );
+    if (mosaic.loadedTileCount === 0) return withoutBasemap(block);
+    const basemapDescription = mosaic.failedTileCount > 0
+      ? "OpenStreetMap basemap partially available; selected sensor locations shown."
+      : "OpenStreetMap basemap with selected sensor locations.";
     const means = points.map((point) => point.meanPm25).filter(isFiniteNumber);
     const meanMin = means.length ? Math.min(...means) : 0;
     const meanMax = means.length ? Math.max(...means) : 1;
     const markers = points.map((point, index) => {
-      const projected = mosaic.project(point.latitude, point.longitude);
+      const position = mosaic.project([point.longitude, point.latitude]);
+      const projected = { x: MAP.left + position.x, y: MAP.top + position.y };
       const fill = heatColor(point.meanPm25, meanMin, meanMax);
       const labelAnchor = projected.x > MAP.left + MAP.width - 160 ? "end" : "start";
       const labelOffset = labelAnchor === "end" ? -14 : 14;
@@ -237,13 +157,13 @@ async function basemapSensorFigure(
         `<text x="${projected.x + labelOffset}" y="${projected.y + 4}" text-anchor="${labelAnchor}" paint-order="stroke" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#111827">${escapeXml(shortLabel(point.label))}</text>`,
       ].join("");
     }).join("");
-    const caption = "Sensor location map. OpenStreetMap basemap with selected sensor locations; marker color follows report-period mean PM2.5.";
+    const caption = `Sensor location map. ${basemapDescription} Marker color follows report-period mean PM2.5.`;
     const svg = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${block.width}" height="${block.height}" viewBox="0 0 ${block.width} ${block.height}" role="img" aria-label="${escapeXml(block.label)}">`,
       "<rect width=\"100%\" height=\"100%\" rx=\"10\" fill=\"#ffffff\"/>",
       "<rect x=\"1\" y=\"1\" width=\"718\" height=\"358\" rx=\"10\" fill=\"none\" stroke=\"#cbd5e1\"/>",
       `<text x="24" y="30" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#111827">${escapeXml(block.label)}</text>`,
-      "<text x=\"24\" y=\"52\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"11\" fill=\"#64748b\">OpenStreetMap basemap with selected sensor locations.</text>",
+      `<text x="24" y="52" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#64748b">${escapeXml(basemapDescription)}</text>`,
       `<clipPath id="sensor-map-clip"><rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}"/></clipPath>`,
       `<g clip-path="url(#sensor-map-clip)"><image href="${mosaic.imageDataUrl}" x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" preserveAspectRatio="none"/><rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" fill="#ffffff" opacity="0.12"/>${markers}</g>`,
       `<rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" fill="none" stroke="#94a3b8"/>`,
@@ -255,12 +175,12 @@ async function basemapSensorFigure(
       ...block,
       svg,
       caption,
-      altText: `${block.label}. OpenStreetMap basemap at zoom ${mosaic.zoom} with selected sensor locations.`,
+      altText: `${block.label}. ${basemapDescription} Zoom ${mosaic.zoom}.`,
       status: "ready",
     };
   } catch (error) {
     console.warn(error);
-    return block;
+    return withoutBasemap(block);
   }
 }
 

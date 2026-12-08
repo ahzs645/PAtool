@@ -39,8 +39,9 @@ Every map is built from `@pgmaps/geo-toolkit`, an npm workspace at `packages/geo
 - `app/src/components/map/PaMap.tsx` is the app's map: it follows PAtool's light/dark theme, uses the Carto basemaps with a tile-free fallback for offline use, and maps PAtool's colour tokens onto the toolkit's (`PaMap.css`).
 - Pages compose toolkit layers inside it (`MapCircleLayer`, `MapFillLayer`, `MapLineLayer`, `MapGeoJsonLayer`, `MapCanvasLayer` for the interpolated heatmap). `FitMapToPoints` frames data and `ReceptorMap` draws receptors over the sensor network.
 - Toolkit UI outside a map, such as `PlaybackControls`, goes inside `ToolkitScope` so it gets the toolkit's styles.
+- Report sensor maps use the toolkit's `map/raster-snapshot` entry for raster tiles and geographic positioning. PAtool adds sensor colours, labels, attribution, and report captions. If tiles are unavailable, the report keeps its coordinate plot and describes that fallback.
 
-Toolkit changes are made in the geo-toolkit repository first; then move the submodule pointer here (`git -C packages/geo-toolkit checkout <commit>` and commit `packages/geo-toolkit`).
+Toolkit changes are made in the geo-toolkit repository first; then move the submodule pointer here (`git -C packages/geo-toolkit checkout <commit>` and commit `packages/geo-toolkit`). See [the map integration guide](docs/geo-toolkit.md) for ownership, validation, and the update workflow.
 
 ## Reports
 

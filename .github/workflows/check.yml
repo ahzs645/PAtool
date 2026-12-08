@@ -47,3 +47,6 @@ jobs:
 
       - name: Check report DOCX export in the browser
         run: npm run test:report-docx
+
+      - name: Check shared interactive maps and PNG export
+        run: npm run test:shared-maps

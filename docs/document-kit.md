@@ -14,8 +14,9 @@ The browser adapter in `app/src/lib/reportDocumentKit.ts` maps that document int
 document-kit's generic blocks and calls its asynchronous DOCX writer. The report
 page loads the adapter on demand when a Word export is requested.
 
-PAtool also prepares its own figure assets. The kit receives bytes and content;
-it does not fetch PAtool data, basemaps, fonts, or templates. Existing JSON report
+PAtool also prepares its figure assets, using [geo-toolkit](geo-toolkit.md) for the
+sensor map's raster tiles and geographic positioning. Document-kit receives bytes
+and content; it does not fetch PAtool data, basemaps, fonts, or templates. Existing JSON report
 packages, the HTML print view, and the synchronous writer exported by
 `@patool/shared` remain available. Other exports can migrate separately after
 their output has been checked.
@@ -77,10 +78,13 @@ npm test
 npm run build:pages
 npx playwright install chromium
 npm run test:report-docx
+npm run test:shared-maps
 ```
 
 The report integration tests inspect generated Word XML and figure media. The
-browser check exercises the export through the built static app. The pull-request
+browser check exercises the export through the built static app with complete,
+partially available, and unavailable basemaps. The shared-map check covers the
+interactive map's light/dark offline fallback and actual PNG downloads. The pull-request
 workflow initializes the exact submodule commits and runs these checks without
 deploying the PR. The existing Pages workflow still publishes changes on `main`.
 
