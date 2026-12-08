@@ -9,14 +9,14 @@
     "worker"
   ],
   "scripts": {
-    "predev": "npm run toolkit:build",
+    "predev": "npm run dependencies:build",
     "dev": "concurrently -n app,worker -c blue,green \"npm run dev --workspace app\" \"npm run dev --workspace worker\"",
     "dev:app": "npm run dev --workspace app",
     "dev:worker": "npm run dev --workspace worker",
     "toolkit:build": "npm run build --workspace @pgmaps/geo-toolkit",
     "toolkit:watch": "npm run watch --workspace @pgmaps/geo-toolkit",
     "build": "npm run build --workspaces --if-present",
-    "build:pages": "npm run toolkit:build && npm run equations:extract && npm run prepare:static-data && npm run build --workspace app",
+    "build:pages": "npm run dependencies:build && npm run equations:extract && npm run prepare:static-data && npm run build --workspace app",
     "equations:extract": "node scripts/extract_equations.mjs",
     "fixtures:convert": "python3.13 scripts/convert_rda_fixtures.py",
     "fixtures:import-bitesizedaq": "node scripts/import_bitesizedaq_data.mjs",
@@ -26,10 +26,20 @@
     "test:heatmap-browser": "node scripts/check_heatmap_flicker.mjs",
     "test:responsive": "node scripts/check_responsive_layout.mjs",
     "test:interactive": "node scripts/check_interactive_layout.mjs",
-    "typecheck": "npm run toolkit:build && npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run dependencies:build && npm run typecheck --workspaces --if-present",
+    "preinstall": "node scripts/ensure-document-kit.mjs --check",
+    "predev:app": "npm run dependencies:build",
+    "document-kit:build": "node scripts/ensure-document-kit.mjs",
+    "dependencies:build": "npm run toolkit:build && npm run document-kit:build",
+    "prebuild": "npm run document-kit:build",
+    "pretest": "npm run dependencies:build",
+    "test:report-docx": "node scripts/check_report_docx.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
     "playwright": "^1.59.1"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }

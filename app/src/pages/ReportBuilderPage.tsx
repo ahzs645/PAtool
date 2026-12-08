@@ -76,15 +76,15 @@ function downloadBlob(blob: Blob, filename: string) {
 
 async function exportDocx(document: ReportDocument, plan: ReportGenerationPlan, summary: ReportNetworkSummary) {
   const [
-    { renderReportDocumentDocx },
+    { renderReportDocumentDocxWithKit },
     { prepareReportDocumentFigures, rasterizeReportDocumentFigures },
   ] = await Promise.all([
-    import("@patool/shared"),
+    import("../lib/reportDocumentKit"),
     import("../lib/reportFigureRaster"),
   ]);
   const preparedDocument = await prepareReportDocumentFigures(document, plan, summary);
   const figureAssets = await rasterizeReportDocumentFigures(preparedDocument);
-  const bytes = renderReportDocumentDocx(preparedDocument, { figureAssets });
+  const bytes = await renderReportDocumentDocxWithKit(preparedDocument, { figureAssets });
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
   downloadBlob(
@@ -558,7 +558,7 @@ export default function ReportBuilderPage() {
                 setExportStatus("DOCX downloaded.");
               } catch (error) {
                 console.error(error);
-                setExportStatus("DOCX export failed while preparing figures.");
+                setExportStatus("DOCX export failed. Please try again.");
               }
             }}
           >
