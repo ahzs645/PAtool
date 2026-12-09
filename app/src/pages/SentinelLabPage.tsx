@@ -77,6 +77,7 @@ function downloadBlob(blob: Blob, filename: string) {
 export default function SentinelLabPage() {
   const ct = useChartTheme();
   const [csvText, setCsvText] = useState(SAMPLE_CSV);
+  const [sourceLabel, setSourceLabel] = useState("built-in demo");
   const [skipRows, setSkipRows] = useState(0);
   const [windSpeedUnit, setWindSpeedUnit] = useState<"m/s" | "mph">("m/s");
   const [qaPassOnly, setQaPassOnly] = useState(false);
@@ -243,6 +244,7 @@ export default function SentinelLabPage() {
 
       <div className={styles.grid}>
         <Card title="Import and mapping">
+          <p>Source: {sourceLabel}</p>
           <div className={styles.controls}>
             <label className={styles.field}>
               CSV file
@@ -254,6 +256,7 @@ export default function SentinelLabPage() {
                   if (!file) return;
                   file.text().then((text) => {
                     setCsvText(text);
+                    setSourceLabel(file.name);
                     setMappingOverrides({});
                   });
                 }}
@@ -261,7 +264,10 @@ export default function SentinelLabPage() {
             </label>
             <label className={styles.field}>
               CSV data
-              <textarea value={csvText} onChange={(event) => setCsvText(event.target.value)} spellCheck={false} />
+              <textarea value={csvText} onChange={(event) => {
+                setCsvText(event.target.value);
+                setSourceLabel(event.target.value === SAMPLE_CSV ? "built-in demo" : "pasted or edited CSV");
+              }} spellCheck={false} />
             </label>
             <div className={styles.controlRow}>
               <label className={styles.field}>
@@ -326,7 +332,7 @@ export default function SentinelLabPage() {
                 variant="secondary"
                 onClick={() => downloadCsv(suggestFilename("sentinel-processed-5min", "csv"), objectsToCsv(aggregated.map<Record<string, string | number | null>>((row) => {
                   const { qaFlags, ...csvRow } = row;
-                  return { ...csvRow, qaFlags: qaFlags.join("; ") };
+                  return { ...csvRow, qaFlags: qaFlags.join("; "), source: sourceLabel };
                 })))}
                 disabled={!aggregated.length}
               >
@@ -335,8 +341,8 @@ export default function SentinelLabPage() {
               <Button
                 size="small"
                 variant="secondary"
-                onClick={() => downloadCsv(suggestFilename("sentinel-qa-table", "csv"), objectsToCsv(qaTable))}
-                disabled={!qaTable.length}
+                onClick={() => downloadCsv(suggestFilename("sentinel-qa-table", "csv"), objectsToCsv(qaTable.map((row) => ({ ...row, source: sourceLabel }))))}
+                disabled={!activeRows.length}
               >
                 QA table CSV
               </Button>
@@ -347,13 +353,14 @@ export default function SentinelLabPage() {
                   const html = renderSentinelQaReportHtml({
                     title: "SENTINEL QA report",
                     sensorId: resolvedActiveSensorId,
+                    source: sourceLabel,
                     sensorSummaries,
                     qaTable,
                     collocationTable,
                   });
                   downloadBlob(new Blob([html], { type: "text/html" }), suggestFilename("sentinel-qa-report", "html"));
                 }}
-                disabled={!qaTable.length}
+                disabled={!activeRows.length}
               >
                 HTML report
               </Button>

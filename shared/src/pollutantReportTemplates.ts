@@ -113,7 +113,8 @@ export const POLLUTANT_REPORT_TEMPLATES: Record<string, PollutantReportTemplate>
 };
 
 export function getPollutantReportTemplate(pollutant: string): PollutantReportTemplate | null {
-  return POLLUTANT_REPORT_TEMPLATES[pollutant.toLowerCase()] ?? null;
+  const key = pollutant.toLowerCase();
+  return Object.hasOwn(POLLUTANT_REPORT_TEMPLATES, key) ? POLLUTANT_REPORT_TEMPLATES[key] : null;
 }
 
 export function listPollutantReportTemplates(): PollutantReportTemplate[] {

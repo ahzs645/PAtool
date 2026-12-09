@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   buildPurpleAirReportSummary,
   buildPurpleAirReportDocument,
   createPurpleAirReportBlueprint,
   createPurpleAirReportPlan,
+  validateReportPeriod,
   type PasCollection,
   type PasRecord,
   type PatSeries,
@@ -26,6 +27,15 @@ import styles from "./ReportBuilderPage.module.css";
 
 const DEFAULT_COMMUNITY = "Selected community";
 const DEFAULT_SENSOR_COUNT = 8;
+const MAX_REPORT_SENSORS = 50;
+
+function combineReportSeries(queries: UseQueryResult<PatSeries>[]) {
+  return {
+    loadedSeries: queries.map((query) => query.data).filter((series): series is PatSeries => Boolean(series)),
+    loadingSeries: queries.some((query) => query.isLoading || query.isFetching),
+    seriesError: queries.some((query) => query.isError),
+  };
+}
 
 function formatPm25(value: number | null | undefined): string {
   return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(1)} ug/m3` : "-";
@@ -76,15 +86,15 @@ function downloadBlob(blob: Blob, filename: string) {
 
 async function exportDocx(document: ReportDocument, plan: ReportGenerationPlan, summary: ReportNetworkSummary) {
   const [
-    { renderReportDocumentDocx },
+    { renderReportDocumentDocxWithKit },
     { prepareReportDocumentFigures, rasterizeReportDocumentFigures },
   ] = await Promise.all([
-    import("@patool/shared"),
+    import("../lib/reportDocumentKit"),
     import("../lib/reportFigureRaster"),
   ]);
   const preparedDocument = await prepareReportDocumentFigures(document, plan, summary);
   const figureAssets = await rasterizeReportDocumentFigures(preparedDocument);
-  const bytes = renderReportDocumentDocx(preparedDocument, { figureAssets });
+  const bytes = await renderReportDocumentDocxWithKit(preparedDocument, { figureAssets });
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
   downloadBlob(
@@ -130,6 +140,7 @@ async function openPdfPrintView(document: ReportDocument, plan: ReportGeneration
 }
 
 export default function ReportBuilderPage() {
+  const queryClient = useQueryClient();
   const [communityName, setCommunityName] = useState(DEFAULT_COMMUNITY);
   const [title, setTitle] = useState("");
   const [startDate, setStartDate] = useState("");
@@ -151,9 +162,10 @@ export default function ReportBuilderPage() {
   const [wildfireRegion, setWildfireRegion] = useState("");
   const [interventionMonitoring, setInterventionMonitoring] = useState(true);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [builderReady, setBuilderReady] = useState(false);
 
-  const { data: collection } = useQuery({
+  const { data: collection, isError: collectionError, refetch: retryCollection } = useQuery({
     queryKey: ["report-builder-pas"],
     queryFn: () => getJson<PasCollection>("/api/pas"),
   });
@@ -192,7 +204,13 @@ export default function ReportBuilderPage() {
   }, [collection]);
 
   const activeSelectedIds = selectedIds ?? (collection ? defaultSensorIds(collection) : []);
-  const activeAttributionSensorId = attributionSensorId || activeSelectedIds[0] || "";
+  const period = useMemo(() => ({ start: startDate || undefined, end: endDate || undefined }), [startDate, endDate]);
+  const periodErrors = useMemo(() => validateReportPeriod(period), [period]);
+  const periodValid = periodErrors.length === 0;
+  const selectionWithinLimit = activeSelectedIds.length <= MAX_REPORT_SENSORS;
+  const activeAttributionSensorId = activeSelectedIds.includes(attributionSensorId)
+    ? attributionSensorId
+    : activeSelectedIds[0] || "";
   const activeAttributionSensor = outdoorSensors.find((sensor) => sensor.id === activeAttributionSensorId);
 
   const plan = useMemo(() => {
@@ -209,10 +227,9 @@ export default function ReportBuilderPage() {
     return createPurpleAirReportPlan(collection, {
       communityName,
       title,
-      period: {
-        start: startDate || undefined,
-        end: endDate || undefined,
-      },
+      // Keep configuration controls mounted while an invalid range is edited.
+      // Its preview plan cannot load data or export until the range is valid.
+      period: periodValid ? period : {},
       selectedSensorIds: activeSelectedIds,
       options: {
         managementZone,
@@ -255,7 +272,6 @@ export default function ReportBuilderPage() {
     communityName,
     emissionInventoryEnabled,
     emissionInventoryLabel,
-    endDate,
     includeDiyCleanAir,
     industrialDirection,
     interventionMonitoring,
@@ -264,7 +280,8 @@ export default function ReportBuilderPage() {
     managementZone,
     residentialDirection,
     sourceAttributionEnabled,
-    startDate,
+    period,
+    periodValid,
     title,
     wildfireComparison,
     wildfireRegion,
@@ -275,36 +292,39 @@ export default function ReportBuilderPage() {
     setExportStatus(null);
   }, [plan]);
 
-  const seriesQueries = useQueries({
+  const { loadedSeries, loadingSeries, seriesError } = useQueries({
     queries: (plan?.seriesRequests ?? []).map((request) => ({
       queryKey: ["report-builder-series", request.sensorId, request.path],
       queryFn: () => getJson<PatSeries>(request.path),
-      enabled: Boolean(plan) && builderReady,
+      enabled: Boolean(plan) && builderReady && periodValid && selectionWithinLimit,
       staleTime: 60_000,
     })),
+    combine: combineReportSeries,
   });
-
-  const loadedSeries = seriesQueries
-    .map((query) => query.data)
-    .filter((series): series is PatSeries => Boolean(series));
-  const loadingSeries = seriesQueries.some((query) => query.isLoading || query.isFetching);
-  const seriesError = seriesQueries.some((query) => query.isError);
   const seriesComplete = Boolean(
     plan &&
+    periodValid &&
+    selectionWithinLimit &&
     plan.seriesRequests.length > 0 &&
     loadedSeries.length === plan.seriesRequests.length &&
     !loadingSeries &&
     !seriesError,
   );
-  const summary = plan && seriesComplete
+  const summary = useMemo(() => plan && seriesComplete
     ? buildPurpleAirReportSummary(plan, loadedSeries)
-    : null;
-  const blueprint = plan ? createPurpleAirReportBlueprint(plan, summary) : null;
-  const reportDocument = plan && summary && blueprint
+    : null, [plan, seriesComplete, loadedSeries]);
+  const blueprint = useMemo(() => plan ? createPurpleAirReportBlueprint(plan, summary) : null, [plan, summary]);
+  const reportDocument = useMemo(() => plan && summary && blueprint
     ? buildPurpleAirReportDocument(plan, summary, blueprint)
-    : null;
-  const exportReady = Boolean(reportDocument && summary && blueprint && seriesComplete);
-  const exportMessage = seriesError
+    : null, [plan, summary, blueprint]);
+  const exportReady = Boolean(reportDocument && summary && blueprint && seriesComplete && !exporting);
+  const exportMessage = !periodValid
+    ? periodErrors.join(" ")
+    : !activeSelectedIds.length
+      ? "Select at least one sensor before exporting."
+    : !selectionWithinLimit
+      ? `Select no more than ${MAX_REPORT_SENSORS} sensors per report.`
+    : seriesError
     ? "Resolve selected sensor series load errors before export."
     : !seriesComplete
       ? "Load all selected sensor series before export."
@@ -314,6 +334,7 @@ export default function ReportBuilderPage() {
   const toggleSensor = (sensorId: string) => {
     setSelectedIds((previous) => {
       const next = previous ?? activeSelectedIds;
+      if (!next.includes(sensorId) && next.length >= MAX_REPORT_SENSORS) return next;
       return next.includes(sensorId)
         ? next.filter((id) => id !== sensorId)
         : [...next, sensorId];
@@ -328,6 +349,7 @@ export default function ReportBuilderPage() {
       render: (record) => (
         <input
           aria-label={`Select ${record.label}`}
+          disabled={!activeSelectedIds.includes(record.id) && activeSelectedIds.length >= MAX_REPORT_SENSORS}
           className={styles.sensorCheck}
           type="checkbox"
           checked={activeSelectedIds.includes(record.id)}
@@ -462,6 +484,10 @@ export default function ReportBuilderPage() {
     },
   ];
 
+  if (collectionError) {
+    return <Card title="Report sensors unavailable"><p role="alert">Could not load the sensor inventory.</p><Button onClick={() => void retryCollection()}>Retry sensor inventory</Button></Card>;
+  }
+
   if (!collection || !plan) {
     return <Loader message="Preparing report builder..." />;
   }
@@ -475,7 +501,7 @@ export default function ReportBuilderPage() {
       <PageHeader
         eyebrow="Report Builder"
         title="PurpleAir summary report maker"
-        subtitle="Assemble a reusable study report from selected sensors, report-period settings, and the same computations used in the Houston and Smithers PDFs."
+        subtitle="Assemble a study report from selected sensors, an explicit report period, and the documented quality-control and capture rules."
       />
 
       <div className={styles.stats}>
@@ -509,12 +535,13 @@ export default function ReportBuilderPage() {
           <Button size="small" variant="secondary" onClick={() => setSelectedIds(outdoorSensors.slice(0, DEFAULT_SENSOR_COUNT).map((sensor) => sensor.id))}>
             First {DEFAULT_SENSOR_COUNT}
           </Button>
-          <Button size="small" variant="secondary" onClick={() => setSelectedIds(outdoorSensors.map((sensor) => sensor.id))}>
+          <Button size="small" variant="secondary" disabled={outdoorSensors.length > MAX_REPORT_SENSORS} onClick={() => setSelectedIds(outdoorSensors.map((sensor) => sensor.id))}>
             All outdoor
           </Button>
           <Button size="small" variant="tertiary" onClick={() => setSelectedIds([])}>
             Clear
           </Button>
+          {seriesError ? <Button size="small" variant="secondary" onClick={() => void queryClient.invalidateQueries({ queryKey: ["report-builder-series"] })}>Retry sensor data</Button> : null}
           <Button
             size="small"
             disabled={!exportReady}
@@ -531,6 +558,7 @@ export default function ReportBuilderPage() {
             disabled={!exportReady}
             onClick={async () => {
               if (!reportDocument || !summary || !exportReady) return;
+              setExporting(true);
               try {
                 setExportStatus("Preparing map basemap...");
                 const result = await openPdfPrintView(reportDocument, plan, summary);
@@ -542,6 +570,8 @@ export default function ReportBuilderPage() {
               } catch (error) {
                 console.error(error);
                 setExportStatus("PDF print view failed while preparing the basemap.");
+              } finally {
+                setExporting(false);
               }
             }}
           >
@@ -552,20 +582,24 @@ export default function ReportBuilderPage() {
             disabled={!exportReady}
             onClick={async () => {
               if (!reportDocument || !summary || !exportReady) return;
+              setExporting(true);
               try {
                 setExportStatus("Preparing map and DOCX figures...");
                 await exportDocx(reportDocument, plan, summary);
                 setExportStatus("DOCX downloaded.");
               } catch (error) {
                 console.error(error);
-                setExportStatus("DOCX export failed while preparing figures.");
+                setExportStatus("DOCX export failed. Please try again.");
+              } finally {
+                setExporting(false);
               }
             }}
           >
             Export DOCX
           </Button>
         </div>
-        {exportMessage ? <p className={styles.exportStatus}>{exportMessage}</p> : null}
+        <p className={styles.exportStatus}>Select up to {MAX_REPORT_SENSORS} sensors per report. {outdoorSensors.length > MAX_REPORT_SENSORS ? "The full inventory exceeds this limit; choose the sensors needed for this report." : ""}</p>
+        {exportMessage ? <p className={styles.exportStatus} role={!periodValid ? "alert" : "status"}>{exportMessage}</p> : null}
       </Card>
 
       <Card title="Consistent add-ons">
@@ -612,7 +646,7 @@ export default function ReportBuilderPage() {
             <span>Attribution sensor</span>
             <select value={activeAttributionSensorId} onChange={(event) => setAttributionSensorId(event.target.value)}>
               <option value="">First selected sensor</option>
-              {outdoorSensors.map((sensor) => (
+              {outdoorSensors.filter((sensor) => activeSelectedIds.includes(sensor.id)).map((sensor) => (
                 <option key={sensor.id} value={sensor.id}>{sensor.label}</option>
               ))}
             </select>

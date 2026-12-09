@@ -40,6 +40,9 @@ export default defineConfig(({ command, mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: "./src/test-setup.ts",
+      // Report suites load full fixture data and document engines. Bound
+      // concurrent jsdom workers so the complete suite fits CI memory.
+      maxWorkers: 2,
       // Rendering the full <App/> in jsdom is heavy; give generous budgets so
       // the suite stays deterministic under cumulative load.
       testTimeout: 30000,

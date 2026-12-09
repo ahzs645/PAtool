@@ -23,7 +23,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # The map toolkit is a submodule at packages/geo-toolkit.
+          # Map and document toolkits are pinned Git submodules.
           submodules: recursive
 
       - name: Setup Node

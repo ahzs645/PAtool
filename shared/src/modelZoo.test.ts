@@ -16,6 +16,27 @@ const points: ModelZooPoint[] = [
 ];
 
 describe("model zoo report", () => {
+  it.each([
+    [],
+    points.slice(0, 1),
+    points.map((point) => ({ ...point, value: 0 })),
+    points.map((point) => ({ ...point, x: 0, y: 0 })),
+    [{ x: NaN, y: 0, value: 1 }, { x: 0, y: Infinity, value: 2 }, { x: 0, y: 0, value: NaN }],
+  ].map((input) => ({ input })))("keeps edge-case reports serializable: $input", ({ input }) => {
+    const before = structuredClone(input);
+    const report = buildModelZooReport(input, { includePredictions: true });
+    expect(report.pointsUsed + report.pointsDropped).toBe(input.length);
+    for (const row of report.models) {
+      expect(row.predictions).toHaveLength(row.metrics.n);
+      for (const value of Object.values(row.metrics)) expect(value === null || Number.isFinite(value)).toBe(true);
+      for (const prediction of row.predictions) {
+        expect(Number.isFinite(prediction.predicted)).toBe(true);
+        expect(prediction.error).toBeCloseTo(prediction.predicted - prediction.observed);
+      }
+    }
+    expect(input).toEqual(before);
+  });
+
   it("evaluates every lightweight model with leave-one-out metrics", () => {
     const report = buildModelZooReport(points, { includePredictions: true });
 

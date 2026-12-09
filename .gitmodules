@@ -1,3 +1,6 @@
 [submodule "packages/geo-toolkit"]
 	path = packages/geo-toolkit
 	url = https://github.com/ahzs645/geo-toolkit.git
+[submodule "vendor/document-kit"]
+	path = vendor/document-kit
+	url = https://github.com/ahzs645/document-kit.git

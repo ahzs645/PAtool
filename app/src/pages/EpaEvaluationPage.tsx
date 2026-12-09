@@ -13,7 +13,7 @@ import {
 } from "@patool/shared";
 
 import { Button, Card, DataTable, PageHeader, StatCard, type Column } from "../components";
-import { downloadCsv, suggestFilename } from "../lib/exporters";
+import { downloadBlob, suggestFilename } from "../lib/exporters";
 import { readUploadedCsv, rowsToPairs, type UploadedMeasurementFile } from "./measurementError/csv";
 import styles from "./ToolsetPage.module.css";
 
@@ -83,8 +83,8 @@ export default function EpaEvaluationPage() {
       source: uploaded?.name ?? "built-in demo",
       provenance: { pollutant, presetId, profileId, mapping, target: result.target },
       files: [
-        objectsToCsvBundleFile("cleaned-pairs.csv", result.pairs.map((pair) => ({ time: pair.time ?? "", reference: pair.reference, sensor: pair.sensor }))),
-        objectsToCsvBundleFile("qc-flags.csv", result.qc.rows.map((row) => ({ time: String(row.time ?? ""), reference: row.reference, sensor: row.sensor, qcPass: row.qcPass, qcFlags: row.qcFlags.join("|") }))),
+        objectsToCsvBundleFile("cleaned-pairs.csv", result.pairs.map((pair) => ({ time: pair.time ?? "", reference: pair.reference, sensor: pair.sensor })), ["time", "reference", "sensor"]),
+        objectsToCsvBundleFile("qc-flags.csv", result.qc.rows.map((row) => ({ time: String(row.time ?? ""), reference: row.reference, sensor: row.sensor, qcPass: row.qcPass, qcFlags: row.qcFlags.join("|") })), ["time", "reference", "sensor", "qcPass", "qcFlags"]),
         objectsToCsvBundleFile("summary-metrics.csv", [{
           pollutant,
           n: result.fit.n,
@@ -97,10 +97,11 @@ export default function EpaEvaluationPage() {
           medianReu: result.medianReu,
           pass: result.pass,
         }]),
-        objectsToCsvBundleFile("aqi-validation.csv", result.aqiValidation),
+        objectsToCsvBundleFile("evaluation-decisions.csv", result.decisions),
+        objectsToCsvBundleFile("aqi-validation.csv", result.aqiValidation, ["category", "count", "meanBias", "normalizedMeanBias", "rmse", "normalizedRmse", "categoryAgreement", "falseHigh", "falseLow"]),
       ],
     });
-    downloadCsv(suggestFilename("epa-evaluation-bundle", "html"), bundleToHtml(bundle));
+    downloadBlob(suggestFilename("epa-evaluation-bundle", "html"), new Blob([bundleToHtml(bundle)], { type: "text/html;charset=utf-8" }));
   }
 
   const decisionColumns: Column<(typeof result.decisions)[number]>[] = [
@@ -156,8 +157,9 @@ export default function EpaEvaluationPage() {
           <ColumnSelect label="Timestamp" columns={columns} value={mapping.timestamp} onChange={(value) => setMapping((current) => ({ ...current, timestamp: value }))} />
           <ColumnSelect label="Reference" columns={columns} value={mapping.referencePollutant} onChange={(value) => setMapping((current) => ({ ...current, referencePollutant: value }))} />
           <ColumnSelect label="Candidate" columns={columns} value={mapping.sensorPollutant} onChange={(value) => setMapping((current) => ({ ...current, sensorPollutant: value }))} />
-          <Button variant="secondary" onClick={downloadBundle}>Export bundle HTML</Button>
+          <Button variant="secondary" onClick={downloadBundle} disabled={pairs.length === 0}>Export bundle HTML</Button>
         </div>
+        {pairs.length === 0 ? <p className={styles.muted}>Load measurement rows before exporting an evaluation bundle.</p> : null}
       </Card>
 
       <Card title="EPA target decision">

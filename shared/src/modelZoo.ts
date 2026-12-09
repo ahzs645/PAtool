@@ -85,6 +85,7 @@ type TrendModel = {
 };
 
 const SINGLE_CELL_BOUNDS_PAD = 1e-4;
+const RFSI_TREE_COUNT = 30;
 
 const MODEL_LABELS: Record<ModelZooModelId, string> = {
   "spatial-mean": "Spatial mean baseline",
@@ -104,7 +105,7 @@ const MODEL_NOTES: Record<ModelZooModelId, string> = {
   "RFSI-lite": "Approximation only: fits a deterministic spatial trend and interpolates residuals with IDW; no random forest is trained.",
   "STRK-lite": "Approximation only: fits a deterministic spatial trend and interpolates residuals with ordinary kriging; no temporal component is used.",
   "RFK-lite": "Approximation only: fits a deterministic spatial trend and blends kriging and IDW residual interpolation; no random forest is trained.",
-  RFSI: "Trains a 50-tree regression forest on (x, y, k-NN observations, k-NN distances). Browser-side per Kar 2024 SI.",
+  RFSI: `Trains a ${RFSI_TREE_COUNT}-tree regression forest on (x, y, k-NN observations, k-NN distances). Browser-side per Kar 2024 SI.`,
   RFK: "RFSI trend + ordinary-kriging of the residuals; matches Kar 2024 RFK method.",
 };
 
@@ -203,7 +204,6 @@ function predict(modelId: ModelZooModelId, context: PredictionContext): number |
 }
 
 const RFSI_K_NEIGHBORS = 5;
-const RFSI_TREE_COUNT = 30;
 const RFSI_RNG_SEED = 0xc0ffee;
 
 function buildRfsiFeatures(

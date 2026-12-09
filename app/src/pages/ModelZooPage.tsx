@@ -8,9 +8,9 @@ import {
   type PasRecord,
 } from "@patool/shared";
 
-import { Card, CellStack, Chip, DataTable, Loader, PageHeader, StatCard, type Column } from "../components";
+import { Button, Card, CellStack, Chip, DataTable, Loader, PageHeader, StatCard, type Column } from "../components";
 import { getJson } from "../lib/api";
-import { buildOutdoorInterpolationPoints, formatMetric, percent, SENSOR_VALUE_FIELDS } from "./toolsetUtils";
+import { buildOutdoorInterpolationPoints, formatMetric, SENSOR_VALUE_FIELDS } from "./toolsetUtils";
 import styles from "./ToolsetPage.module.css";
 
 export default function ModelZooPage() {
@@ -18,7 +18,7 @@ export default function ModelZooPage() {
   const [sampleSize, setSampleSize] = useState(50);
   const [includePredictions, setIncludePredictions] = useState(false);
 
-  const { data } = useQuery({
+  const { data, isError, refetch } = useQuery({
     queryKey: ["model-zoo-pas"],
     queryFn: () => getJson<PasCollection>("/api/pas"),
   });
@@ -51,7 +51,7 @@ export default function ModelZooPage() {
     { key: "rmse", header: "RMSE", width: 90, render: (row) => formatMetric(row.metrics.rmse) },
     { key: "mae", header: "MAE", width: 90, render: (row) => formatMetric(row.metrics.mae) },
     { key: "bias", header: "Bias", width: 90, render: (row) => formatMetric(row.metrics.bias) },
-    { key: "smape", header: "SMAPE", width: 100, render: (row) => percent(row.metrics.smape, 1) },
+    { key: "smape", header: "SMAPE", width: 100, render: (row) => row.metrics.smape === null ? "-" : `${row.metrics.smape.toFixed(1)}%` },
     { key: "r2", header: "R2", width: 90, render: (row) => formatMetric(row.metrics.rSquared, 3) },
     {
       key: "kind",
@@ -72,6 +72,12 @@ export default function ModelZooPage() {
     },
   ];
 
+  if (!data && isError) return (
+    <Card title="Model comparison unavailable">
+      <p role="alert">Could not load sensors for the model comparison.</p>
+      <Button onClick={() => void refetch()}>Retry</Button>
+    </Card>
+  );
   if (!data) return <Loader message="Loading model zoo data..." />;
 
   return (

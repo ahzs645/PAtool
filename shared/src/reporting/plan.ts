@@ -1,5 +1,8 @@
 import type { PasCollection, PasRecord, PatSeries } from "../domain";
 import { computeReportSensorMetrics } from "./metrics";
+import { reportPeriodBounds, validateReportPeriod } from "./period";
+import { reportSourceDirectionAngle } from "./sourceDirections";
+import { reportDataSourceDisclosure } from "./provenance";
 import {
   DEFAULT_PURPLEAIR_REPORT_QC_SETTINGS,
   DEFAULT_REPORT_GENERATOR_OPTIONS,
@@ -21,6 +24,7 @@ import {
   type ReportSectionId,
   type ReportSensorPercentDifference,
   type ReportSensorSelection,
+  type ReportSensorMetrics,
 } from "./types";
 
 function normalizeText(value: string): string {
@@ -28,7 +32,8 @@ function normalizeText(value: string): string {
 }
 
 function sensorHasCoordinates(sensor: PasRecord): boolean {
-  return Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude);
+  return Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude)
+    && Math.abs(sensor.latitude) <= 90 && Math.abs(sensor.longitude) <= 180;
 }
 
 function mergeReportOptions(options: ReportGeneratorOptions | undefined): ResolvedReportGeneratorOptions {
@@ -62,15 +67,16 @@ function mergeReportOptions(options: ReportGeneratorOptions | undefined): Resolv
 }
 
 function selectedSections(sectionIds?: readonly ReportSectionId[]): ReportSectionDefinition[] {
-  if (!sectionIds?.length) return [...PURPLEAIR_REPORT_SECTION_DEFINITIONS];
+  if (sectionIds === undefined) return [...PURPLEAIR_REPORT_SECTION_DEFINITIONS];
   const requested = new Set(sectionIds);
   return PURPLEAIR_REPORT_SECTION_DEFINITIONS.filter((section) => requested.has(section.id));
 }
 
-function requestPath(sensorId: string, period: ReportPeriod): string {
-  const params = new URLSearchParams({ id: sensorId, aggregate: "raw" });
-  if (period.start) params.set("start", period.start);
-  if (period.end) params.set("end", period.end);
+function requestPath(sensor: PasRecord, period: ReportPeriod): string {
+  const params = new URLSearchParams({ id: sensor.id, aggregate: "raw" });
+  const bounds = reportPeriodBounds(period, sensor.timezone);
+  if (bounds.start !== null) params.set("start", new Date(bounds.start).toISOString());
+  if (bounds.end !== null) params.set("end", new Date(bounds.end).toISOString());
   return `/api/pat?${params.toString()}`;
 }
 
@@ -93,7 +99,7 @@ export function selectReportSensors(
   return collection.records
     .filter((sensor) => {
       if (selection.outsideOnly && sensor.locationType === "inside") return false;
-      if (selectedIds.size && !selectedIds.has(sensor.id)) return false;
+      if (selection.sensorIds !== undefined && !selectedIds.has(sensor.id)) return false;
       if (labelQuery && !normalizeText(sensor.label).includes(labelQuery)) return false;
       return true;
     })
@@ -104,9 +110,12 @@ export function createPurpleAirReportPlan(
   collection: PasCollection,
   input: ReportGeneratorInput,
 ): ReportGenerationPlan {
+  const periodErrors = validateReportPeriod(input.period);
+  if (periodErrors.length) throw new RangeError(periodErrors.join(" "));
   const qc: ReportQcSettings = {
     ...DEFAULT_PURPLEAIR_REPORT_QC_SETTINGS,
     ...input.qc,
+    correctionModelLabel: DEFAULT_PURPLEAIR_REPORT_QC_SETTINGS.correctionModelLabel,
   };
   const options = mergeReportOptions(input.options);
   const sensors = selectReportSensors(collection, {
@@ -117,7 +126,10 @@ export function createPurpleAirReportPlan(
   const sections = selectedSections(input.sections);
   const sectionIds = new Set(sections.map((section) => section.id));
   const figures = PURPLEAIR_REPORT_FIGURE_SPECS.filter((figure) => sectionIds.has(figure.sectionId));
-  const notes: string[] = [];
+  const notes: string[] = [reportDataSourceDisclosure(collection.source)];
+  if (input.qc?.correctionModelLabel && input.qc.correctionModelLabel !== qc.correctionModelLabel) {
+    notes.push(`The requested correction label "${input.qc.correctionModelLabel}" is not applied by this generator; values use ${qc.correctionModelLabel.toLowerCase()}.`);
+  }
 
   if (!sensors.length) {
     notes.push("No sensors selected for this report.");
@@ -125,10 +137,16 @@ export function createPurpleAirReportPlan(
   if (sensors.some((sensor) => !sensorHasCoordinates(sensor))) {
     notes.push("One or more selected sensors are missing coordinates; map and IDW outputs may be incomplete.");
   }
+  const unknownLocations = sensors.filter((sensor) => sensor.locationType === "unknown").length;
+  if (unknownLocations) notes.push(`${unknownLocations} selected sensors have unspecified indoor/outdoor placement.`);
+  if ((input.period.start || input.period.end) && sensors.some((sensor) => !sensor.timezone)) {
+    notes.push("Sensors without inventory timezones are requested with surrounding UTC hours, then filtered using each returned series timezone.");
+  }
 
   return {
     title: reportTitle(input.communityName, input.period, input.title),
     communityName: input.communityName,
+    dataSource: collection.source,
     period: input.period,
     sensors,
     sections,
@@ -137,7 +155,7 @@ export function createPurpleAirReportPlan(
     options,
     seriesRequests: sensors.map((sensor) => ({
       sensorId: sensor.id,
-      path: requestPath(sensor.id, input.period),
+      path: requestPath(sensor, input.period),
       aggregate: "raw" as const,
     })),
     notes,
@@ -146,27 +164,18 @@ export function createPurpleAirReportPlan(
 
 function computePercentDifferences(
   plan: ReportGenerationPlan,
-  seriesList: readonly PatSeries[],
+  sensorMetrics: readonly ReportSensorMetrics[],
   networkMean: number | null,
 ): ReportSensorPercentDifference[] {
   return plan.sensors.map((sensor) => {
-    const series = seriesList.find((item) => item.meta.sensorId === sensor.id);
-    if (!series || networkMean === null || networkMean === 0) {
-      return {
-        sensorId: sensor.id,
-        label: sensor.label,
-        meanPm25: null,
-        percentDifference: null,
-      };
-    }
-    const metrics = computeReportSensorMetrics(series, plan.period, plan.qc);
+    const meanPm25 = sensorMetrics.find((item) => item.sensorId === sensor.id)?.meanPm25 ?? null;
     return {
       sensorId: sensor.id,
       label: sensor.label,
-      meanPm25: metrics.meanPm25,
-      percentDifference: metrics.meanPm25 === null
+      meanPm25,
+      percentDifference: meanPm25 === null || networkMean === null || networkMean === 0
         ? null
-        : Number((((metrics.meanPm25 - networkMean) / networkMean) * 100).toFixed(1)),
+        : Number((((meanPm25 - networkMean) / networkMean) * 100).toFixed(1)),
     };
   });
 }
@@ -175,70 +184,96 @@ function readyMessage(ready: boolean, reason: string): string {
   return ready ? "Ready" : reason;
 }
 
+function hasCorrelatedDailyPair(metrics: readonly ReportSensorMetrics[]): boolean {
+  for (let i = 0; i < metrics.length; i += 1) {
+    for (let j = i + 1; j < metrics.length; j += 1) {
+      const right = new Map(metrics[j].daily.map((day) => [day.date, day.meanPm25]));
+      const pairs = metrics[i].daily.map((day) => [day.meanPm25, right.get(day.date)] as const)
+        .filter((pair): pair is readonly [number, number] => typeof pair[0] === "number" && Number.isFinite(pair[0])
+          && typeof pair[1] === "number" && Number.isFinite(pair[1]));
+      if (pairs.length >= 2 && new Set(pairs.map(([value]) => value)).size > 1
+        && new Set(pairs.map(([, value]) => value)).size > 1) return true;
+    }
+  }
+  return false;
+}
+
 function computeFigureReadiness(
   plan: ReportGenerationPlan,
   percentDifferences: readonly ReportSensorPercentDifference[],
+  metrics: readonly ReportSensorMetrics[],
 ): ReportFigureReadiness[] {
-  const coordinateCount = plan.sensors.filter(sensorHasCoordinates).length;
-  const selectedCount = plan.sensors.length;
-  const validMeanCount = percentDifferences.filter((row) => row.meanPm25 !== null).length;
-  const hasMultipleSensors = validMeanCount >= 2;
-  const hasSpatialSurfaceInputs = coordinateCount >= 3 && validMeanCount >= 3;
+  const validMeanIds = new Set(metrics.filter((metric) => metric.meanPm25 !== null).map((metric) => metric.sensorId));
+  const positions = new Set(plan.sensors.filter((sensor) => sensorHasCoordinates(sensor) && validMeanIds.has(sensor.id))
+    .map((sensor) => `${sensor.longitude},${sensor.latitude}`));
+  const hasDaily = metrics.some((metric) => metric.validDailyCount > 0);
+  const hasPercentDifferences = percentDifferences.some((row) => row.percentDifference !== null);
+  const dailyDates = new Set(metrics.flatMap((metric) => metric.daily.filter((day) => day.meanPm25 !== null).map((day) => day.date)));
 
   return plan.figures.map((figure) => {
-    let ready = true;
-    let reason = "Ready";
-
-    if (figure.id === "sensor-location-map") {
-      ready = coordinateCount > 0;
-      reason = readyMessage(ready, "Needs selected sensors with coordinates.");
-    } else if (figure.id === "diurnal-wildfire-comparison") {
-      ready = Boolean(
-        plan.options.diurnalWildfireComparison &&
-        plan.options.wildfireExclusion.enabled &&
-        (plan.options.wildfireExclusion.dates.length > 0 || plan.options.wildfireExclusion.sourceLabel) &&
-        validMeanCount > 0,
-      );
-      reason = readyMessage(ready, "Needs wildfire exclusion dates or a bulletin source.");
-    } else if (figure.id === "sensor-correlation") {
-      ready = hasMultipleSensors;
-      reason = readyMessage(ready, "Needs at least two sensors with valid daily means.");
-    } else if (
-      figure.id === "percent-difference-ranking" ||
-      figure.id === "seasonal-percent-difference-ranking" ||
-      figure.id === "weekday-pattern" ||
-      figure.id === "daily-distribution-boxplot"
-    ) {
-      ready = validMeanCount > 0;
-      reason = readyMessage(ready, "Needs at least one sensor with valid daily means.");
-    } else if (figure.id === "wildfire-excluded-percent-difference-ranking") {
-      ready = false;
-      reason = "Needs wildfire exclusion dates and eligible seasonal sensor means.";
-    } else if (figure.kind === "idw") {
-      ready = hasSpatialSurfaceInputs;
-      reason = readyMessage(ready, "Needs at least three selected sensors with coordinates and valid means.");
-    } else if (figure.id === "wind-contribution") {
-      ready = Boolean(
-        plan.options.sourceAttribution.enabled &&
-        plan.options.sourceAttribution.hotspotSensorId &&
-        plan.options.sourceAttribution.windSourceLabel &&
-        plan.options.sourceAttribution.sectors.length > 0,
-      );
-      reason = readyMessage(ready, "Needs a wind-direction source, hotspot sensor, and directional source sectors.");
-    } else if (figure.id === "co-location") {
-      ready = false;
-      reason = "Needs a paired FEM/reference monitor series.";
-    } else if (selectedCount === 0) {
-      ready = false;
-      reason = "Needs selected sensors.";
+    let ready = false;
+    let reason = "No deterministic renderer is available for this figure yet.";
+    switch (figure.id) {
+      case "sensor-location-map":
+        ready = plan.sensors.some(sensorHasCoordinates);
+        reason = "Needs selected sensors with valid coordinates.";
+        break;
+      case "monthly-mean-tile":
+      case "monthly-p98-tile":
+        ready = metrics.some((metric) => metric.monthly.some((month) => month.meanPm25 !== null));
+        reason = "Needs at least one valid daily mean for a monthly summary.";
+        break;
+      case "seasonal-diurnal":
+        ready = metrics.some((metric) => metric.diurnalProfiles.some((row) => row.meanPm25 !== null));
+        reason = "Needs valid hourly PM2.5 values.";
+        break;
+      case "diurnal-wildfire-comparison":
+        reason = "Pending: wildfire dates must be applied to hourly data before separate included/excluded profiles can be generated.";
+        break;
+      case "sensor-correlation":
+        ready = hasCorrelatedDailyPair(metrics);
+        reason = "Needs at least two aligned valid days and varying values for two sensors.";
+        break;
+      case "weekday-pattern":
+      case "daily-distribution-boxplot":
+        ready = hasDaily;
+        reason = "Needs at least one valid daily mean.";
+        break;
+      case "percent-difference-ranking":
+      case "seasonal-percent-difference-ranking":
+        ready = hasPercentDifferences;
+        reason = "Needs valid sensor means and a nonzero network baseline.";
+        break;
+      case "wildfire-excluded-percent-difference-ranking":
+        reason = "Pending: wildfire dates must be applied before seasonal sensor means and their network baseline are compared.";
+        break;
+      case "annual-idw":
+        ready = positions.size >= 3;
+        reason = "Needs at least three distinct sensor positions with valid means.";
+        break;
+      case "seasonal-idw":
+        reason = "Pending: separate seasonal interpolation surfaces are not implemented; the report-period IDW is available separately.";
+        break;
+      case "wind-contribution":
+        ready = Boolean(plan.options.sourceAttribution.enabled
+          && plan.sensors.some((sensor) => sensor.id === plan.options.sourceAttribution.hotspotSensorId)
+          && plan.options.sourceAttribution.windSourceLabel?.trim()
+          && plan.options.sourceAttribution.sectors.some((sector) => reportSourceDirectionAngle(sector.direction) !== null));
+        reason = "Needs a selected sensor, a wind-source label, and configured directions. This diagram is context, not measured wind contributions.";
+        break;
+      case "co-location":
+        reason = "Needs a paired FEM/reference monitor series.";
+        break;
+      case "data-capture":
+        ready = metrics.some((metric) => metric.seasonalCapture.some((season) => season.expectedDailyCount > 0));
+        reason = "Needs a known report period or timestamped observations to calculate expected capture.";
+        break;
+      case "full-timeseries":
+        ready = dailyDates.size >= 2;
+        reason = "Needs at least two valid daily network means.";
+        break;
     }
-
-    return {
-      figureId: figure.id,
-      label: figure.label,
-      ready,
-      reason,
-    };
+    return { figureId: figure.id, label: figure.label, ready, reason: readyMessage(ready, reason) };
   });
 }
 
@@ -278,7 +313,8 @@ function buildRecommendations(
 ): ReportRecommendation[] {
   const recommendations: ReportRecommendation[] = [];
   const hottest = pickExtreme(percentDifferences, "max");
-  const sourceTypes = new Set(plan.options.sourceAttribution.sectors.map((sector) => sector.sourceType));
+  const sectors = plan.options.sourceAttribution.enabled ? plan.options.sourceAttribution.sectors : [];
+  const sourceTypes = new Set(sectors.map((sector) => sector.sourceType));
   const zoneMessage = managementZoneMessage(plan.options.managementZone);
   const emissionInventoryLabel = plan.options.emissionInventory.label ?? "local emission inventory";
 
@@ -314,19 +350,19 @@ function buildRecommendations(
   }
 
   if (sourceTypes.has("industrial") || plan.options.emissionInventory.enabled) {
-    const industrialSector = plan.options.sourceAttribution.sectors.find((sector) => sector.sourceType === "industrial");
+    const industrialSector = sectors.find((sector) => sector.sourceType === "industrial");
     recommendations.push({
       id: "industrial-emissions-review",
       category: "industrial",
       title: "Review industrial PM2.5 reduction opportunities",
       body: industrialSector
-        ? `Wind/source metadata links ${industrialSector.label ?? sourceTypeLabel(industrialSector.sourceType)} to the ${industrialSector.direction} sector; assess emission controls and options to reduce emissions during poor-air-quality periods.`
+        ? `The configured source context places ${industrialSector.label ?? sourceTypeLabel(industrialSector.sourceType)} in the ${industrialSector.direction} sector. Check this context against observations before attributing measured PM2.5; assess emission-control opportunities where supported.`
         : "Assess local industrial sources, available emission-control technology, and options to reduce emissions during poor-air-quality periods.",
       priority: "conditional",
     });
   }
 
-  if (sourceTypes.has("residential-wood-smoke") || hottest) {
+  if (sourceTypes.has("residential-wood-smoke")) {
     recommendations.push({
       id: "wood-smoke-reduction",
       category: "wood-smoke",
@@ -355,7 +391,9 @@ function buildRecommendations(
       id: "intervention-monitoring",
       category: "monitoring",
       title: "Retain a smaller network for before/during/after intervention checks",
-      body: "Continue monitoring at the most distinct hotspots and coldspots, rather than every study sensor, to evaluate whether reduction efforts change PM2.5 patterns.",
+      body: hottest
+        ? "Consider continued monitoring at distinct higher and lower concentration sites to evaluate whether reduction efforts change PM2.5 patterns."
+        : "Establish sufficient valid coverage and differences between sites before selecting a smaller network for intervention checks.",
       priority: "conditional",
     });
   }
@@ -369,7 +407,7 @@ function buildMonitoringPlan(
 ): ReportMonitoringPlan | null {
   if (!plan.options.interventionMonitoring) return null;
   const valid = percentDifferences.filter((row) => row.percentDifference !== null);
-  if (!valid.length) return null;
+  if (valid.length < 2 || valid.every((row) => row.percentDifference === valid[0].percentDifference)) return null;
   const retainIds = new Set(
     [...valid]
       .sort((left, right) => Math.abs(right.percentDifference ?? 0) - Math.abs(left.percentDifference ?? 0))
@@ -387,7 +425,9 @@ function buildMonitoringPlan(
       retain,
       reason: retain
         ? "Retain for follow-up because it is one of the most distinct selected sensors."
-        : "Candidate for removal if future monitoring needs a smaller focused network.",
+        : row.percentDifference === null
+          ? "Insufficient data for a relative ranking; investigate coverage before deciding whether to retain this sensor."
+          : "Candidate for removal if future monitoring needs a smaller focused network.",
     };
   });
 
@@ -403,7 +443,7 @@ function pickExtreme(
   direction: "max" | "min",
 ): ReportSensorPercentDifference | null {
   const valid = rows.filter((row) => row.percentDifference !== null);
-  if (!valid.length) return null;
+  if (valid.length < 2 || valid.every((row) => row.percentDifference === valid[0].percentDifference)) return null;
   return valid.reduce((best, row) => {
     if (best.percentDifference === null || row.percentDifference === null) return best;
     return direction === "max"
@@ -416,6 +456,7 @@ function buildFindings(
   networkMean: number | null,
   hottestSensor: ReportSensorPercentDifference | null,
   coldestSensor: ReportSensorPercentDifference | null,
+  hasSeries: boolean,
 ): string[] {
   const findings: string[] = [];
   if (networkMean !== null) {
@@ -428,7 +469,9 @@ function buildFindings(
     findings.push(`${coldestSensor.label} is the lowest relative sensor at ${coldestSensor.percentDifference.toFixed(1)}% from the network mean.`);
   }
   if (!findings.length) {
-    findings.push("Load sensor time series to generate data-driven report findings.");
+    findings.push(hasSeries
+      ? "No valid daily PM2.5 values are available after QC and data-capture rules."
+      : "Load sensor time series to generate data-driven report findings.");
   }
   return findings;
 }
@@ -437,12 +480,15 @@ export function buildPurpleAirReportSummary(
   plan: ReportGenerationPlan,
   seriesList: readonly PatSeries[],
 ): ReportNetworkSummary {
-  const sensorMetrics = seriesList.map((series) => computeReportSensorMetrics(series, plan.period, plan.qc));
+  const sensorMetrics = plan.sensors.flatMap((sensor) => {
+    const series = seriesList.find((item) => item.meta.sensorId === sensor.id);
+    return series ? [{ ...computeReportSensorMetrics(series, plan.period, plan.qc), label: sensor.label }] : [];
+  });
   const validMeans = sensorMetrics.map((metrics) => metrics.meanPm25).filter((value): value is number => value !== null);
   const networkMean = validMeans.length
     ? Number((validMeans.reduce((sum, value) => sum + value, 0) / validMeans.length).toFixed(3))
     : null;
-  const percentDifferences = computePercentDifferences(plan, seriesList, networkMean);
+  const percentDifferences = computePercentDifferences(plan, sensorMetrics, networkMean);
   const hottestSensor = pickExtreme(percentDifferences, "max");
   const coldestSensor = pickExtreme(percentDifferences, "min");
   const recommendations = buildRecommendations(plan, percentDifferences);
@@ -458,9 +504,9 @@ export function buildPurpleAirReportSummary(
     hottestSensor,
     coldestSensor,
     percentDifferences,
-    figureReadiness: computeFigureReadiness(plan, percentDifferences),
+    figureReadiness: computeFigureReadiness(plan, percentDifferences, sensorMetrics),
     recommendations,
     monitoringPlan,
-    findings: buildFindings(networkMean, hottestSensor, coldestSensor),
+    findings: buildFindings(networkMean, hottestSensor, coldestSensor, sensorMetrics.length > 0),
   };
 }

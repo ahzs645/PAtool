@@ -10,14 +10,22 @@ export type UploadedMeasurementFile = {
   columns: string[];
 };
 
-function parseCsvLine(line: string): string[] {
-  const cells: string[] = [];
+function parseCsvRecords(text: string): string[][] {
+  const records: string[][] = [];
+  let cells: string[] = [];
   let cell = "";
   let quoted = false;
 
-  for (let i = 0; i < line.length; i += 1) {
-    const char = line[i];
-    const next = line[i + 1];
+  const finishRecord = () => {
+    cells.push(cell);
+    if (cells.some((value) => value.trim())) records.push(cells);
+    cells = [];
+    cell = "";
+  };
+  const source = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    const next = source[i + 1];
     if (char === "\"" && quoted && next === "\"") {
       cell += "\"";
       i += 1;
@@ -26,20 +34,22 @@ function parseCsvLine(line: string): string[] {
     } else if (char === "," && !quoted) {
       cells.push(cell);
       cell = "";
+    } else if ((char === "\n" || char === "\r") && !quoted) {
+      finishRecord();
+      if (char === "\r" && next === "\n") i += 1;
     } else {
       cell += char;
     }
   }
 
-  cells.push(cell);
-  return cells;
+  if (cell || cells.length) finishRecord();
+  return records;
 }
 
 export function parseCsv(text: string): CsvRow[] {
-  const lines = text.trim().split(/\r?\n/).filter(Boolean);
-  const headers = parseCsvLine(lines[0] ?? "").map((header) => header.trim());
-  return lines.slice(1).map((line) => {
-    const values = parseCsvLine(line);
+  const [header = [], ...records] = parseCsvRecords(text);
+  const headers = header.map((cell) => cell.trim());
+  return records.map((values) => {
     const row: CsvRow = {};
     headers.forEach((header, index) => {
       row[header] = values[index] ?? "";
@@ -60,15 +70,16 @@ export async function readUploadedCsv(file: File): Promise<UploadedMeasurementFi
   return {
     name: file.name,
     rows,
-    columns: Object.keys(rows[0] ?? {}),
+    columns: (parseCsvRecords(text)[0] ?? []).map((header) => header.trim()),
   };
 }
 
 export function rowsToPairs(rows: CsvRow[], columns: Pick<ExampleDataset, "reference" | "sensor"> & { time?: string }): MeasurementPair[] {
+  const measurement = (value: string | undefined) => value?.trim() ? Number(value) : Number.NaN;
   return rows.map((row) => ({
     time: columns.time ? row[columns.time] : row.Timestamp,
-    reference: Number(row[columns.reference]),
-    sensor: Number(row[columns.sensor]),
+    reference: measurement(row[columns.reference]),
+    sensor: measurement(row[columns.sensor]),
   }));
 }
 

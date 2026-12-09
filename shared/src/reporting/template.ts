@@ -1,4 +1,5 @@
 import type { ReportFigureSpec, ReportGenerationPlan, ReportNetworkSummary, ReportSectionId } from "./types";
+import { isReportDate } from "./period";
 
 export type ReportTemplateInputId =
   | "sensor-inventory"
@@ -44,7 +45,7 @@ export const PURPLEAIR_SUMMARY_REPORT_INPUTS: readonly ReportTemplateInput[] = [
     id: "sensor-inventory",
     label: "Sensor inventory",
     required: true,
-    description: "Selected outdoor PurpleAir sensors with labels, coordinates, and location metadata.",
+    description: "Selected PurpleAir sensors, excluding known indoor sites, with labels, coordinates, and location metadata.",
   },
   {
     id: "purpleair-timeseries",
@@ -108,6 +109,22 @@ export const PURPLEAIR_SUMMARY_REPORT_STEPS: readonly ReportTemplateStep[] = [
     figureIds: ["percent-difference-ranking"],
   },
   {
+    id: "describe-community",
+    label: "Describe community context",
+    sectionId: "introduction",
+    description: "Identify the community and configured management context without inferring missing local facts.",
+    inputIds: ["community-context"],
+    figureIds: [],
+  },
+  {
+    id: "draft-recommendations",
+    label: "Draft configured recommendations",
+    sectionId: "recommendations",
+    description: "Use available sensor findings and explicitly enabled local context to draft recommendations.",
+    inputIds: ["recommendation-context"],
+    figureIds: [],
+  },
+  {
     id: "document-sensor-network",
     label: "Document sensor network",
     sectionId: "data-collection",
@@ -141,9 +158,9 @@ export const PURPLEAIR_SUMMARY_REPORT_STEPS: readonly ReportTemplateStep[] = [
   },
   {
     id: "attribute-source-patterns",
-    label: "Attribute source patterns",
+    label: "Document source-sector context",
     sectionId: "spatial-results",
-    description: "Use wind direction and wildfire exclusions to distinguish local source patterns from wildfire smoke.",
+    description: "Show configured directional context. Measured wind and PM2.5 contribution analysis remains pending.",
     inputIds: ["purpleair-timeseries", "meteorology", "wildfire-periods"],
     figureIds: ["wind-contribution"],
   },
@@ -167,15 +184,19 @@ export function createPurpleAirReportBlueprint(
 ): ReportTemplateBlueprint {
   const readyFigureIds = summary?.figureReadiness.filter((figure) => figure.ready).map((figure) => figure.figureId) ?? [];
   const blockedFigureIds = summary?.figureReadiness.filter((figure) => !figure.ready).map((figure) => figure.figureId) ?? [];
-  const selectedFigureIds = new Set(plan.figures.map((figure) => figure.id));
-  const selectedSteps = PURPLEAIR_SUMMARY_REPORT_STEPS.filter((step) => {
-    if (!plan.sections.some((section) => section.id === step.sectionId)) return false;
-    return step.figureIds.length === 0 || step.figureIds.some((figureId) => selectedFigureIds.has(figureId));
-  });
+  const selectedSteps = PURPLEAIR_SUMMARY_REPORT_STEPS.filter((step) => plan.sections.some((section) => section.id === step.sectionId));
+  const neededInputs = new Set(selectedSteps.flatMap((step) => step.inputIds));
+  const requiredInputs = PURPLEAIR_SUMMARY_REPORT_INPUTS.filter((input) => input.required && neededInputs.has(input.id));
+  const optionalInputs = PURPLEAIR_SUMMARY_REPORT_INPUTS.filter((input) => !input.required && neededInputs.has(input.id));
   const availableInputIds = new Set<ReportTemplateInputId>();
 
   if (plan.sensors.length > 0) availableInputIds.add("sensor-inventory");
-  if (summary && summary.sensorMetrics.length > 0) availableInputIds.add("purpleair-timeseries");
+  if (plan.sensors.length && plan.sensors.every((sensor) => summary?.sensorMetrics.some((metric) => metric.sensorId === sensor.id && metric.validHourlyCount > 0))) {
+    availableInputIds.add("purpleair-timeseries");
+  }
+  const validCoordinates = plan.sensors.filter((sensor) => Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude)
+    && Math.abs(sensor.latitude) <= 90 && Math.abs(sensor.longitude) <= 180);
+  if (validCoordinates.length > 0 && validCoordinates.length === plan.sensors.length) availableInputIds.add("study-boundary");
   if (plan.communityName.trim()) availableInputIds.add("community-context");
   if (
     plan.options.managementZone !== "unknown" ||
@@ -186,31 +207,25 @@ export function createPurpleAirReportBlueprint(
   ) {
     availableInputIds.add("recommendation-context");
   }
-  if (
-    plan.options.sourceAttribution.enabled &&
-    plan.options.sourceAttribution.windSourceLabel &&
-    plan.options.sourceAttribution.hotspotSensorId
-  ) {
-    availableInputIds.add("meteorology");
-  }
+  // A source label and configured compass sectors are context, not wind observations.
   if (
     plan.options.wildfireExclusion.enabled &&
-    (plan.options.wildfireExclusion.dates.length > 0 || plan.options.wildfireExclusion.sourceLabel)
+    plan.options.wildfireExclusion.dates.some(isReportDate)
   ) {
     availableInputIds.add("wildfire-periods");
   }
 
-  const missingRequiredInputs = PURPLEAIR_SUMMARY_REPORT_INPUTS
-    .filter((input) => input.required && !availableInputIds.has(input.id))
+  const missingRequiredInputs = requiredInputs
+    .filter((input) => !availableInputIds.has(input.id))
     .map((input) => input.label);
-  const missingOptionalInputs = PURPLEAIR_SUMMARY_REPORT_INPUTS
-    .filter((input) => !input.required && !availableInputIds.has(input.id))
+  const missingOptionalInputs = optionalInputs
+    .filter((input) => !availableInputIds.has(input.id))
     .map((input) => input.label);
 
-  if (plan.sensors.some((sensor) => !Number.isFinite(sensor.latitude) || !Number.isFinite(sensor.longitude))) {
+  if (neededInputs.has("study-boundary") && validCoordinates.length < plan.sensors.length) {
     missingRequiredInputs.push("Coordinates for all selected sensors");
   }
-  if (plan.figures.some((figure) => figure.kind === "idw") && plan.sensors.length < 3) {
+  if (plan.figures.some((figure) => figure.kind === "idw") && validCoordinates.length < 3) {
     missingRequiredInputs.push("At least three selected sensors for IDW surfaces");
   }
 
@@ -218,8 +233,8 @@ export function createPurpleAirReportBlueprint(
     title: plan.title,
     templateName: "BC PurpleAir air quality summary report",
     selectedSensorCount: plan.sensors.length,
-    requiredInputs: PURPLEAIR_SUMMARY_REPORT_INPUTS.filter((input) => input.required),
-    optionalInputs: PURPLEAIR_SUMMARY_REPORT_INPUTS.filter((input) => !input.required),
+    requiredInputs,
+    optionalInputs,
     steps: selectedSteps.map((step) => ({
       ...step,
       figureIds: step.figureIds.filter((figureId) => figureById(plan.figures, figureId)),

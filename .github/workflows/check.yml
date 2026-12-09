@@ -1,0 +1,58 @@
+name: Check PAtool
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pinned toolkits
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            vendor/document-kit/package-lock.json
+
+      - name: Install PAtool dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build Pages app
+        run: npm run build:pages
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Install PDF inspection tools
+        run: sudo apt-get install -y poppler-utils
+
+      - name: Check report DOCX export in the browser
+        run: npm run test:report-docx
+
+      - name: Check report configurations and printed PDFs
+        run: npm run test:reports
+
+      - name: Check shared interactive maps and PNG export
+        run: npm run test:shared-maps

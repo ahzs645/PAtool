@@ -9,6 +9,7 @@
 - `worker`: optional Cloudflare Worker API for local API-style development
 - `scripts`: fixture conversion and static-data preparation
 - `packages/geo-toolkit`: the [geo-toolkit](https://github.com/ahzs645/geo-toolkit) map library, pinned as a Git submodule (shared with PG Maps)
+- `vendor/document-kit`: the [document-kit](https://github.com/ahzs645/document-kit) document framework, pinned as a Git submodule (shared with PG Maps and nalsreport)
 
 ## Static deployment model
 
@@ -21,10 +22,10 @@ That means GitHub Pages can host the full demo as a static site.
 
 ## Local development
 
-Clone with the map toolkit submodule (or run `git submodule update --init` in an existing checkout), then from the repo root:
+Use Node 22.13 or newer. Clone with both toolkit submodules (or run `git submodule update --init --recursive` in an existing checkout), then from the repo root:
 
 ```bash
-npm install
+npm ci
 npm run prepare:static-data
 npm run dev
 ```
@@ -38,8 +39,23 @@ Every map is built from `@pgmaps/geo-toolkit`, an npm workspace at `packages/geo
 - `app/src/components/map/PaMap.tsx` is the app's map: it follows PAtool's light/dark theme, uses the Carto basemaps with a tile-free fallback for offline use, and maps PAtool's colour tokens onto the toolkit's (`PaMap.css`).
 - Pages compose toolkit layers inside it (`MapCircleLayer`, `MapFillLayer`, `MapLineLayer`, `MapGeoJsonLayer`, `MapCanvasLayer` for the interpolated heatmap). `FitMapToPoints` frames data and `ReceptorMap` draws receptors over the sensor network.
 - Toolkit UI outside a map, such as `PlaybackControls`, goes inside `ToolkitScope` so it gets the toolkit's styles.
+- Report sensor maps use the toolkit's `map/raster-snapshot` entry for raster tiles and geographic positioning. PAtool adds sensor colours, labels, attribution, and report captions. If tiles are unavailable, the report keeps its coordinate plot and describes that fallback.
 
-Toolkit changes are made in the geo-toolkit repository first; then move the submodule pointer here (`git -C packages/geo-toolkit checkout <commit>` and commit `packages/geo-toolkit`).
+Toolkit changes are made in the geo-toolkit repository first; then move the submodule pointer here (`git -C packages/geo-toolkit checkout <commit>` and commit `packages/geo-toolkit`). See [the map integration guide](docs/geo-toolkit.md) for ownership, validation, and the update workflow.
+
+## Reports
+
+The report builder uses `document-kit` for Word exports through a PAtool adapter.
+PAtool owns the PurpleAir calculations, report content, and figure preparation;
+the shared kit writes the document. JSON report packages and the HTML print view
+remain available, as does the existing synchronous writer in `@patool/shared`.
+
+Root development, build, typecheck, and test commands prepare the kit automatically
+using its own pinned build tools. The kit stays outside the npm workspaces and is
+loaded only when an export needs it. See [the integration guide](docs/document-kit.md)
+for clean-checkout setup, validation, and the submodule update workflow.
+The [report validation guide](docs/report-validation.md) covers configuration,
+empty-data behavior, source provenance, and the separate evaluation/QA reports.
 
 ## Optional live and LAN data
 

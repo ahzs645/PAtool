@@ -8,7 +8,7 @@ import {
   type SensorReliabilityIssue,
 } from "@patool/shared";
 
-import { Card, CellStack, Chip, DataTable, Loader, PageHeader, StatCard, type Column } from "../components";
+import { Button, Card, CellStack, Chip, DataTable, Loader, PageHeader, StatCard, type Column } from "../components";
 import { getJson } from "../lib/api";
 import { formatMetric, percent } from "./toolsetUtils";
 import styles from "./ToolsetPage.module.css";
@@ -22,7 +22,7 @@ function chipForCategory(category: SensorReliabilityCategory) {
 export default function ReliabilityReportsPage() {
   const [sensorId, setSensorId] = useState("1001");
 
-  const { data: collection } = useQuery({
+  const { data: collection, isError: collectionFailed, refetch: reloadCollection } = useQuery({
     queryKey: ["reliability-pas"],
     queryFn: () => getJson<PasCollection>("/api/pas"),
   });
@@ -36,12 +36,12 @@ export default function ReliabilityReportsPage() {
 
   const activeSensorId = sensorOptions.some((sensor) => sensor.id === sensorId)
     ? sensorId
-    : sensorOptions[0]?.id ?? sensorId;
+    : sensorOptions[0]?.id ?? "";
 
-  const { data: series } = useQuery({
+  const { data: series, isError: seriesFailed, refetch: reloadSeries } = useQuery({
     queryKey: ["reliability-series", activeSensorId],
     enabled: Boolean(activeSensorId),
-    queryFn: () => getJson<PatSeries>(`/api/pat?id=${activeSensorId}&aggregate=raw`),
+    queryFn: () => getJson<PatSeries>(`/api/pat?id=${encodeURIComponent(activeSensorId)}&aggregate=raw`),
   });
 
   const report = useMemo(() => series ? summarizeSensorReliability(series) : null, [series]);
@@ -57,7 +57,18 @@ export default function ReliabilityReportsPage() {
     { key: "count", header: "Count", width: 90, render: (row) => row.count === undefined ? "-" : String(row.count) },
   ];
 
-  if (!collection || !report) return <Loader message="Building reliability report..." />;
+  if (!collection && collectionFailed) return (
+    <Card title="Reliability report unavailable">
+      <p role="alert">Could not load the sensor list.</p>
+      <Button onClick={() => void reloadCollection()}>Retry</Button>
+    </Card>
+  );
+  if (!collection) return <Loader message="Building reliability report..." />;
+  if (!sensorOptions.length) return (
+    <Card title="Reliability reports">
+      <p>No outdoor sensors are available for a reliability report.</p>
+    </Card>
+  );
 
   return (
     <div className={styles.layout}>
@@ -67,12 +78,12 @@ export default function ReliabilityReportsPage() {
         subtitle="Summarize completeness, A/B channel agreement, RMA regression, Barkjohn correction readiness, drift, and state-of-health."
       />
 
-      <div className={styles.stats}>
+      {report && <div className={styles.stats}>
         <StatCard label="Category" value={report.category} tone={report.category === "pass" ? "good" : "warn"} />
         <StatCard label="SOH index" value={String(report.sohIndex.index)} />
         <StatCard label="Paired complete" value={percent(report.completeness.pairedCompleteness, 0)} />
         <StatCard label="A/B agreement" value={percent(report.agreement.agreementFraction, 0)} />
-      </div>
+      </div>}
 
       <Card title="Sensor">
         <div className={styles.controls}>
@@ -87,6 +98,13 @@ export default function ReliabilityReportsPage() {
         </div>
       </Card>
 
+      {seriesFailed && <Card title="Reliability report unavailable">
+        <p role="alert">Could not load this sensor's time series.</p>
+        <Button onClick={() => void reloadSeries()}>Retry</Button>
+      </Card>}
+      {!report && !seriesFailed && <Loader message="Building reliability report..." />}
+
+      {report && <>
       <div className={styles.splitGrid}>
         <Card title="Completeness and correction">
           <div className={styles.metricGrid}>
@@ -114,6 +132,7 @@ export default function ReliabilityReportsPage() {
           emptyMessage="No reliability issues for this sensor."
         />
       </Card>
+      </>}
     </div>
   );
 }
