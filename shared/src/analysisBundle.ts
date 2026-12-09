@@ -46,18 +46,24 @@ export function createAnalysisBundle(input: {
 export function objectsToCsvBundleFile<T extends Record<string, unknown>>(
   path: string,
   rows: readonly T[],
+  columns?: readonly string[],
 ): AnalysisBundleFile {
-  const headers = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const headers = columns ?? [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const content = [
-    headers.join(","),
+    headers.map(csvCell).join(","),
     ...rows.map((row) => headers.map((header) => csvCell(row[header])).join(",")),
   ].join("\n");
   return { path, mediaType: "text/csv", content };
 }
 
 export function bundleToHtml(bundle: AnalysisBundle): string {
-  const fileRows = bundle.manifest.files
-    .map((file) => `<tr><td>${escapeHtml(file.path)}</td><td>${escapeHtml(file.mediaType)}</td><td>${file.bytes}</td></tr>`)
+  const fileRows = bundle.files
+    .map((file) => {
+      const mediaType = /^[\w.+-]+\/[\w.+-]+$/.test(file.mediaType) ? file.mediaType : "application/octet-stream";
+      const href = `data:${mediaType};charset=utf-8,${encodeURIComponent(file.content)}`;
+      const bytes = new TextEncoder().encode(file.content).byteLength;
+      return `<tr><td><a download="${escapeHtml(file.path)}" href="${escapeHtml(href)}">${escapeHtml(file.path)}</a></td><td>${escapeHtml(file.mediaType)}</td><td>${bytes}</td></tr>`;
+    })
     .join("");
   return `<!doctype html>
 <html lang="en">
@@ -72,6 +78,7 @@ pre{background:#f6f8fb;padding:16px;overflow:auto}
 <h1>${escapeHtml(bundle.manifest.title)}</h1>
 <p>Created ${escapeHtml(bundle.manifest.createdAt)} from ${escapeHtml(bundle.manifest.source)}.</p>
 <h2>Files</h2>
+<p>This file contains the manifest and analysis files. Select a filename to download its contents; no network connection is required.</p>
 <table><thead><tr><th>Path</th><th>Type</th><th>Bytes</th></tr></thead><tbody>${fileRows}</tbody></table>
 <h2>Provenance</h2>
 <pre>${escapeHtml(JSON.stringify(bundle.manifest.provenance, null, 2))}</pre>
@@ -80,8 +87,9 @@ pre{background:#f6f8fb;padding:16px;overflow:auto}
 
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
+  if (typeof value === "number" && !Number.isFinite(value)) return "";
   const text = String(value);
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, "\"\"")}"` : text;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, "\"\"")}"` : text;
 }
 
 function escapeHtml(value: string): string {

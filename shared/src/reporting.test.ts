@@ -155,9 +155,9 @@ describe("reporting", () => {
     );
     expect(summary.monitoringPlan?.retainedSensors.some((sensor) => sensor.retain)).toBe(true);
     expect(summary.figureReadiness.find((figure) => figure.figureId === "wind-contribution")?.ready).toBe(true);
-    expect(summary.figureReadiness.find((figure) => figure.figureId === "diurnal-wildfire-comparison")?.ready).toBe(true);
-    expect(blueprint.missingOptionalInputs).not.toContain("Meteorology");
-    expect(blueprint.missingOptionalInputs).not.toContain("Wildfire periods");
+    expect(summary.figureReadiness.find((figure) => figure.figureId === "diurnal-wildfire-comparison")?.ready).toBe(false);
+    expect(blueprint.missingOptionalInputs).toContain("Meteorology");
+    expect(blueprint.missingOptionalInputs).toContain("Wildfire periods");
   });
 
   it("renders the generated report document as HTML and DOCX bytes", () => {

@@ -35,6 +35,39 @@ function point(day: number, pm25A: number | null, pm25B: number | null, humidity
 }
 
 describe("sensor reliability report", () => {
+  function expectFiniteNumbers(value: unknown): void {
+    if (typeof value === "number") expect(Number.isFinite(value)).toBe(true);
+    else if (Array.isArray(value)) value.forEach(expectFiniteNumbers);
+    else if (value && typeof value === "object") Object.values(value).forEach(expectFiniteNumbers);
+  }
+
+  it("reports empty and nonfinite measurements without nonfinite output or a false pass", () => {
+    for (const points of [[], [point(1, NaN, Infinity), point(2, null, null), point(3, NaN, null)]]) {
+      const report = summarizeSensorReliability(makeSeries(points));
+      expect(report.category).toBe("fail");
+      expect(report.agreement.pairedPoints).toBe(0);
+      expect(report.rmaRegression).toBeNull();
+      expect(report.drift.direction).toBe("unavailable");
+      expectFiniteNumbers(report);
+    }
+  });
+
+  it("does not manufacture a drift trend from days with no finite channel pairs", () => {
+    const drift = summarizeSensorReliabilityDrift(makeSeries([
+      point(1, 10, 12), point(2, null, null), point(3, 10, 12),
+    ]));
+    expect(drift.days).toBe(2);
+    expect(drift.direction).toBe("unavailable");
+    expect(drift.slopePerDay).toBeNull();
+  });
+
+  it("ignores invalid timestamps in daily calculations without mutating source measurements", () => {
+    const series = makeSeries([point(1, 10, 11), { ...point(2, 10, 12), timestamp: "not-a-date" }]);
+    const before = structuredClone(series);
+    expectFiniteNumbers(summarizeSensorReliability(series));
+    expect(series).toEqual(before);
+  });
+
   it("summarizes completeness, agreement, RMA, Barkjohn availability, drift, and issues", () => {
     const series = makeSeries([
       point(1, 10, 10.5),

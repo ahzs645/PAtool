@@ -34,6 +34,7 @@ export type SentinelHtmlReportInput = {
   title?: string;
   generatedAt?: string;
   sensorId?: string;
+  source?: string;
   sensorSummaries: readonly SentinelSensorSummary[];
   qaTable: readonly SentinelVariableStat[];
   collocationTable?: readonly SentinelCollocationRow[];
@@ -78,16 +79,18 @@ export function summarizeSentinelSensors(records: readonly SentinelAggregatedRec
   for (const record of records) bySensor.set(record.sensorId, [...(bySensor.get(record.sensorId) ?? []), record]);
 
   return [...bySensor.entries()].map(([sensorId, rows]) => {
-    const sorted = [...rows].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const sorted = rows
+      .filter((row) => Number.isFinite(Date.parse(row.timestamp)))
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     return {
       sensorId,
       startTime: sorted[0]?.timestamp ?? null,
       endTime: sorted[sorted.length - 1]?.timestamp ?? null,
-      latitude: sorted.find((row) => row.latitude !== null)?.latitude ?? null,
-      longitude: sorted.find((row) => row.longitude !== null)?.longitude ?? null,
-      count: sorted.length,
-      qaFlags: [...new Set(sorted.flatMap((row) => row.qaFlags))],
-      canisters: [...new Set(sorted.map((row) => row.canister).filter((value): value is string => Boolean(value)))],
+      latitude: rows.find((row) => Number.isFinite(row.latitude))?.latitude ?? null,
+      longitude: rows.find((row) => Number.isFinite(row.longitude))?.longitude ?? null,
+      count: rows.length,
+      qaFlags: [...new Set(rows.flatMap((row) => row.qaFlags))],
+      canisters: [...new Set(rows.map((row) => row.canister).filter((value): value is string => Boolean(value)))],
     };
   });
 }
@@ -96,7 +99,9 @@ export function buildSentinelQaTable(
   records: readonly SentinelAggregatedRecord[],
   options: { expectedCount?: number } = {},
 ): SentinelVariableStat[] {
-  const expectedCount = options.expectedCount ?? records.length;
+  const expectedCount = Number.isFinite(options.expectedCount)
+    ? Math.max(records.length, options.expectedCount!)
+    : records.length;
   return Object.entries(VARIABLE_ACCESSORS).map(([variable, accessor]) =>
     stats(variable, records.map(accessor), expectedCount),
   );
@@ -158,7 +163,7 @@ export function renderSentinelQaReportHtml(input: SentinelHtmlReportInput): stri
     row.min,
     row.max,
     row.count,
-    `${row.completeness.toFixed(1)}%`,
+    Number.isFinite(row.completeness) ? `${row.completeness.toFixed(1)}%` : "-",
   ]);
   const collocationRows = (input.collocationTable ?? []).map((row) => [
     row.variable,
@@ -187,6 +192,7 @@ th{background:#f4f6fa;color:#495166}
 <body>
 <h1>${escapeHtml(input.title ?? "SENTINEL QA report")}</h1>
 <div class="meta">Generated ${escapeHtml(generatedAt)}${input.sensorId ? ` for ${escapeHtml(input.sensorId)}` : ""}</div>
+${input.source ? `<div class="meta">Source: ${escapeHtml(input.source)}</div>` : ""}
 <h2>Sensor Check Summary</h2>
 ${table(["Sensor", "Start", "End", "5-min bins", "QA flags", "Canisters"], summaryRows)}
 <h2>Single-Node QA Table</h2>

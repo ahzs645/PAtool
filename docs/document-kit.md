@@ -78,6 +78,7 @@ npm test
 npm run build:pages
 npx playwright install chromium
 npm run test:report-docx
+npm run test:reports
 npm run test:shared-maps
 ```
 
@@ -87,6 +88,10 @@ partially available, and unavailable basemaps. The shared-map check covers the
 interactive map's light/dark offline fallback and actual PNG downloads. The pull-request
 workflow initializes the exact submodule commits and runs these checks without
 deploying the PR. The existing Pages workflow still publishes changes on `main`.
+The configuration audit also prints real PDFs and uses Poppler's `pdfinfo` and
+`pdftotext` commands; install `poppler-utils` on Linux before running it locally.
+See [report validation](report-validation.md) for the report families, edge cases,
+and remaining input requirements covered by these checks.
 
 ## Updating document-kit
 

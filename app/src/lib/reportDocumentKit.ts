@@ -81,6 +81,7 @@ export function toDocumentKitReport(
       case "table":
         return {
           type: "table",
+          cantSplit: true,
           width: (500 / CONTENT_WIDTH) * 100,
           align: "left",
           rows: [

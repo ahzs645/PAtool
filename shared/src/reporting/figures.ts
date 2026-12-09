@@ -6,6 +6,7 @@ import type {
   ReportSensorMetrics,
   ReportSensorPercentDifference,
 } from "./types";
+import { reportSourceDirectionAngle } from "./sourceDirections";
 
 export type GeneratedReportFigure = {
   svg: string;
@@ -135,23 +136,44 @@ function svgShell(title: string, subtitle: string, body: string, width = WIDTH, 
   ].join("");
 }
 
-function axisFrame(yLabel = "PM2.5 ug/m3"): string {
+function axisFrame(yMax: number, yLabel = "PM2.5 ug/m3"): string {
   const x0 = PLOT.left;
   const y0 = HEIGHT - PLOT.bottom;
   const x1 = WIDTH - PLOT.right;
-  const y1 = PLOT.top;
+  const y1 = PLOT.top + 8;
   return [
+    ...[0, 0.25, 0.5, 0.75, 1].map((fraction) => {
+      const value = yMax * fraction;
+      const y = scale(value, 0, yMax, y0, y1);
+      return [
+        `<line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>`,
+        `<line x1="${x0 - 4}" y1="${y}" x2="${x0}" y2="${y}" stroke="#334155"/>`,
+        `<text x="${x0 - 10}" y="${y + 3.5}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#475569">${Number(value.toPrecision(3))}</text>`,
+      ].join("");
+    }),
     `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y0}" stroke="#334155" stroke-width="1"/>`,
     `<line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y1}" stroke="#334155" stroke-width="1"/>`,
-    `<text x="24" y="${PLOT.top + 8}" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">${escapeXml(yLabel)}</text>`,
+    `<text transform="translate(24 ${(y0 + y1) / 2}) rotate(-90)" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">${escapeXml(yLabel)}</text>`,
   ].join("");
 }
 
 function placeholderFigure(label: string, reason: string): GeneratedReportFigure {
+  const reasonLines: string[] = [];
+  let remaining = reason.trim().replace(/\s+/g, " ");
+  while (remaining.length > 70) {
+    const wordBreak = remaining.lastIndexOf(" ", 70);
+    const splitAt = wordBreak > 0 ? wordBreak : 70;
+    reasonLines.push(remaining.slice(0, splitAt));
+    remaining = remaining.slice(splitAt).trimStart();
+  }
+  if (remaining) reasonLines.push(remaining);
+  const visibleLines = reasonLines.slice(0, 4);
+  // Keep unusually long explanations in the full caption and accessible description.
+  if (reasonLines.length > 4) visibleLines[3] = `${visibleLines[3].slice(0, 69)}…`;
   const body = [
     "<rect x=\"64\" y=\"102\" width=\"592\" height=\"156\" rx=\"8\" fill=\"#f8fafc\" stroke=\"#cbd5e1\" stroke-dasharray=\"8 6\"/>",
     `<text x="360" y="153" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#475569">${escapeXml(label)}</text>`,
-    `<text x="360" y="184" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#64748b">${escapeXml(reason)}</text>`,
+    ...visibleLines.map((line, index) => `<text x="360" y="${184 + index * 21}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#64748b">${escapeXml(line)}</text>`),
   ].join("");
   return {
     svg: svgShell(label, "Figure placeholder", body),
@@ -167,12 +189,47 @@ function sensorMetricById(summary: ReportNetworkSummary): Map<string, ReportSens
   return new Map(summary.sensorMetrics.map((metric) => [metric.sensorId, metric]));
 }
 
+/** Numbered callouts in the report map frame (x=70, y=76, width=580, height=220). */
+export function renderReportMapMarkers(
+  points: readonly { x: number; y: number; mapNumber: number; label: string; fill: string }[],
+): { svg: string; omittedLabels: number } {
+  const badges: { x: number; y: number; halfWidth: number }[] = [];
+  let omittedLabels = 0;
+  const markers = points.map((point) => {
+    const halfWidth = Math.max(9, String(point.mapNumber).length * 3.5 + 3);
+    let badge: { x: number; y: number; halfWidth: number } | undefined;
+    // Move only the numbered callout; the small coloured circle stays at its true coordinate.
+    for (let radius = 18; radius <= 198 && !badge; radius += 18) {
+      for (let direction = 0; direction < 8 && !badge; direction += 1) {
+        const angle = direction * Math.PI / 4;
+        const x = clamp(point.x + Math.cos(angle) * radius, 74 + halfWidth, 646 - halfWidth);
+        const y = clamp(point.y + Math.sin(angle) * radius, 88, 284);
+        if (badges.some((other) => Math.abs(x - other.x) < halfWidth + other.halfWidth + 3 && Math.abs(y - other.y) < 21)) continue;
+        if (points.some((other) => Math.abs(x - other.x) < halfWidth + 5 && Math.abs(y - other.y) < 14)) continue;
+        badge = { x, y, halfWidth };
+      }
+    }
+    if (badge) badges.push(badge);
+    else omittedLabels += 1;
+    return [
+      badge ? `<line x1="${point.x}" y1="${point.y}" x2="${badge.x}" y2="${badge.y}" stroke="#64748b" stroke-width="0.7"/>` : "",
+      `<circle cx="${point.x}" cy="${point.y}" r="4.5" fill="${escapeXml(point.fill)}" stroke="#0f172a" stroke-width="1.2"><title>${point.mapNumber}: ${escapeXml(point.label)}</title></circle>`,
+      badge ? `<rect x="${badge.x - halfWidth}" y="${badge.y - 9}" width="${halfWidth * 2}" height="18" rx="5" fill="#ffffff" stroke="#475569"/>` : "",
+      badge ? `<text x="${badge.x}" y="${badge.y + 3.5}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#111827">${point.mapNumber}</text>` : "",
+    ].join("");
+  });
+  return { svg: markers.join(""), omittedLabels };
+}
+
 function renderSensorMap(plan: ReportGenerationPlan, summary: ReportNetworkSummary, label: string): GeneratedReportFigure {
   const metrics = sensorMetricById(summary);
   const points = plan.sensors
-    .filter((sensor) => Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude))
+    .map((sensor, index) => ({ ...sensor, mapNumber: index + 1 }))
+    .filter((sensor) => Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude)
+      && Math.abs(sensor.latitude) <= 90 && Math.abs(sensor.longitude) <= 180)
     .map((sensor) => ({
       label: sensor.label,
+      mapNumber: sensor.mapNumber,
       lat: sensor.latitude,
       lon: sensor.longitude,
       meanPm25: metrics.get(sensor.id)?.meanPm25 ?? null,
@@ -182,6 +239,13 @@ function renderSensorMap(plan: ReportGenerationPlan, summary: ReportNetworkSumma
   const [latMin, latMax] = numericExtent(points.map((point) => point.lat), 0.14);
   const means = points.map((point) => point.meanPm25).filter(isFiniteNumber);
   const [meanMin, meanMax] = numericExtent(means);
+  const projected = points.map((point) => ({
+    ...point,
+    x: scale(point.lon, lonMin, lonMax, 90, 630),
+    y: scale(point.lat, latMin, latMax, 276, 96),
+    fill: heatColor(point.meanPm25, meanMin, meanMax),
+  }));
+  const markers = renderReportMapMarkers(projected);
   const body = [
     "<rect x=\"70\" y=\"76\" width=\"580\" height=\"220\" fill=\"#f8fafc\" stroke=\"#cbd5e1\"/>",
     ...[0.25, 0.5, 0.75].flatMap((ratio) => {
@@ -192,19 +256,11 @@ function renderSensorMap(plan: ReportGenerationPlan, summary: ReportNetworkSumma
         `<line x1="70" y1="${y}" x2="650" y2="${y}" stroke="#e2e8f0"/>`,
       ];
     }),
-    ...points.map((point, index) => {
-      const x = scale(point.lon, lonMin, lonMax, 90, 630);
-      const y = scale(point.lat, latMin, latMax, 276, 96);
-      const fill = heatColor(point.meanPm25, meanMin, meanMax);
-      return [
-        `<circle cx="${x}" cy="${y}" r="9" fill="${fill}" stroke="#0f172a" stroke-width="1.2"/>`,
-        `<text x="${x + 12}" y="${y + 4}" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#111827">${escapeXml(shortLabel(point.label, 18))}</text>`,
-        `<text x="${x}" y="${y + 24}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9" fill="#475569">${index + 1}</text>`,
-      ].join("");
-    }),
-    "<text x=\"70\" y=\"320\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"10\" fill=\"#64748b\">Relative sensor position from selected coordinates; color follows mean PM2.5.</text>",
+    markers.svg,
+    "<text x=\"70\" y=\"320\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"10\" fill=\"#64748b\">Numbered callouts refer to Map # in the sensor inventory table.</text>",
+    "<text x=\"70\" y=\"336\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"10\" fill=\"#64748b\">Small circles retain their coordinate positions; color follows mean PM2.5.</text>",
   ].join("");
-  return readyFigure(label, "Coordinate plot generated from selected sensor inventory.", body);
+  return readyFigure(label, `Coordinate plot generated from selected sensor inventory.${markers.omittedLabels ? ` ${markers.omittedLabels} crowded callouts omitted; all sensors remain in the inventory.` : ""}`, body);
 }
 
 function renderMonthlyTile(summary: ReportNetworkSummary, label: string, valueKey: "meanPm25" | "p98DailyPm25"): GeneratedReportFigure {
@@ -219,14 +275,14 @@ function renderMonthlyTile(summary: ReportNetworkSummary, label: string, valueKe
   const cellH = Math.min(26, (HEIGHT - top - 72) / Math.max(sensors.length, 1));
   const monthBySensor = new Map(sensors.map((metric) => [metric.sensorId, new Map(metric.monthly.map((month) => [month.month, month]))]));
   const body = [
-    ...months.map((month, index) => `<text x="${left + index * cellW + cellW / 2}" y="${top - 12}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#475569">${escapeXml(month.slice(5))}</text>`),
+    ...months.map((month, index) => `<text x="${left + index * cellW + cellW / 2}" y="${top - 12}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#475569">${escapeXml(month)}</text>`),
     ...sensors.map((metric, rowIndex) => `<text x="${left - 10}" y="${top + rowIndex * cellH + cellH * 0.65}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#111827">${escapeXml(shortLabel(metric.label, 19))}</text>`),
     ...sensors.flatMap((metric, rowIndex) => months.map((month, columnIndex) => {
       const value = monthBySensor.get(metric.sensorId)?.get(month)?.[valueKey] ?? null;
       const x = left + columnIndex * cellW;
       const y = top + rowIndex * cellH;
       return [
-        `<rect x="${x}" y="${y}" width="${cellW - 2}" height="${cellH - 2}" fill="${heatColor(value, min, max)}" stroke="#ffffff"/>`,
+        `<rect x="${x}" y="${y}" width="${Math.max(0.1, cellW - 2)}" height="${Math.max(0.1, cellH - 2)}" fill="${heatColor(value, min, max)}" stroke="#ffffff"/>`,
         value !== null ? `<text x="${x + cellW / 2}" y="${y + cellH * 0.65}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9" fill="#0f172a">${round(value, 0)}</text>` : "",
       ].join("");
     })),
@@ -259,7 +315,7 @@ function renderDiurnal(summary: ReportNetworkSummary, label: string): GeneratedR
   const [, max] = numericExtent(allValues);
   const yMax = Math.max(1, max);
   const body = [
-    axisFrame(),
+    axisFrame(yMax),
     ...[0, 6, 12, 18, 23].map((hour) => {
       const x = scale(hour, 0, 23, PLOT.left, WIDTH - PLOT.right);
       return `<text x="${x}" y="${HEIGHT - 36}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">${hour}</text>`;
@@ -273,6 +329,7 @@ function renderDiurnal(summary: ReportNetworkSummary, label: string): GeneratedR
       return `<path d="${path}" fill="none" stroke="${SEASON_COLORS[item.season]}" stroke-width="2.5"/>`;
     }),
     ...series.map((item, index) => `<circle cx="${PLOT.left + index * 92}" cy="${HEIGHT - 18}" r="5" fill="${SEASON_COLORS[item.season]}"/><text x="${PLOT.left + index * 92 + 10}" y="${HEIGHT - 14}" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#475569">${item.season}</text>`),
+    `<text x="${WIDTH - PLOT.right}" y="${HEIGHT - 14}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">Local hour (sensor timezone)</text>`,
   ].join("");
   return readyFigure(label, "Network seasonal diurnal profile generated from valid hourly PM2.5.", body);
 }
@@ -309,7 +366,7 @@ function renderCorrelation(summary: ReportNetworkSummary, label: string): Genera
     ...metrics.flatMap((leftMetric, rowIndex) => metrics.map((rightMetric, columnIndex) => {
       const value = correlation(leftMetric, rightMetric);
       const fill = value === null ? "#f1f5f9" : heatColor((value + 1) / 2, 0, 1);
-      return `<rect x="${left + columnIndex * size}" y="${top + rowIndex * size}" width="${size - 1}" height="${size - 1}" fill="${fill}" stroke="#ffffff"/>`;
+      return `<rect x="${left + columnIndex * size}" y="${top + rowIndex * size}" width="${Math.max(0.1, size - 1)}" height="${Math.max(0.1, size - 1)}" fill="${fill}" stroke="#ffffff"/>`;
     })),
     "<text x=\"170\" y=\"330\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"10\" fill=\"#64748b\">Color scale ranges from weak/negative association to strong positive association.</text>",
   ].join("");
@@ -452,7 +509,7 @@ function renderIdw(plan: ReportGenerationPlan, summary: ReportNetworkSummary, la
       value: metrics.get(sensor.id)?.meanPm25 ?? null,
     }))
     .filter((point): point is { label: string; lat: number; lon: number; value: number } => (
-      Number.isFinite(point.lat) && Number.isFinite(point.lon) && isFiniteNumber(point.value)
+      Number.isFinite(point.lat) && Number.isFinite(point.lon) && Math.abs(point.lat) <= 90 && Math.abs(point.lon) <= 180 && isFiniteNumber(point.value)
     ));
   if (points.length < 3) return placeholderFigure(label, "Needs at least three selected sensors with coordinates and valid means.");
   const [lonMin, lonMax] = numericExtent(points.map((point) => point.lon), 0.18);
@@ -499,12 +556,12 @@ function idwValue(points: readonly { lat: number; lon: number; value: number }[]
 }
 
 function renderDataCapture(summary: ReportNetworkSummary, label: string): GeneratedReportFigure {
-  const rows = summary.sensorMetrics.map((metric) => ({
-    label: metric.label,
-    value: metric.dailyCaptureFraction * 100,
-    color: metric.dailyCaptureFraction >= 0.75 ? "#16a34a" : "#f97316",
-  }));
-  return renderBarFigure(label, "Report-period valid daily capture by sensor.", rows, "Capture %", 100);
+  const rows = summary.sensorMetrics.flatMap((metric) => metric.seasonalCapture.filter((season) => season.expectedDailyCount > 0).map((season) => ({
+    label: `${season.seasonYear} ${season.season.slice(0, 3)}: ${shortLabel(metric.label, 9)}`,
+    value: season.captureFraction * 100,
+    color: season.meetsThreshold ? "#16a34a" : "#f97316",
+  })));
+  return renderBarFigure(label, "Seasonal valid daily capture by sensor; winter is labelled by its December year.", rows, "Capture %", 100);
 }
 
 function renderTimeseries(summary: ReportNetworkSummary, label: string): GeneratedReportFigure {
@@ -514,26 +571,37 @@ function renderTimeseries(summary: ReportNetworkSummary, label: string): Generat
       .map((metric) => metric.daily.find((day) => day.date === date)?.meanPm25 ?? null)
       .filter(isFiniteNumber);
     return { date, value: mean(values) };
-  }).filter((point): point is { date: string; value: number } => point.value !== null);
-  if (points.length < 2) return placeholderFigure(label, "Needs at least two valid daily network means.");
-  const [, max] = numericExtent(points.map((point) => point.value));
+  });
+  const validPoints = points.filter((point): point is { date: string; value: number } => point.value !== null);
+  if (validPoints.length < 2) return placeholderFigure(label, "Needs at least two valid daily network means.");
+  const [, max] = numericExtent(validPoints.map((point) => point.value));
   const yMax = Math.max(1, max);
-  const path = points.map((point, index) => {
-    const x = scale(index, 0, points.length - 1, PLOT.left, WIDTH - PLOT.right);
+  const firstDate = Date.parse(`${dates[0]}T00:00:00Z`);
+  const lastDate = Date.parse(`${dates.at(-1)}T00:00:00Z`);
+  let previousDate: number | null = null;
+  const markers: string[] = [];
+  const path = points.map((point) => {
+    if (point.value === null) { previousDate = null; return ""; }
+    const timestamp = Date.parse(`${point.date}T00:00:00Z`);
+    const x = scale(timestamp, firstDate, lastDate, PLOT.left, WIDTH - PLOT.right);
     const y = scale(point.value, 0, yMax, HEIGHT - PLOT.bottom, PLOT.top + 8);
-    return `${index === 0 ? "M" : "L"} ${round(x, 2)} ${round(y, 2)}`;
+    const command = previousDate !== null && timestamp - previousDate === 86_400_000 ? "L" : "M";
+    previousDate = timestamp;
+    markers.push(`<circle cx="${round(x, 2)}" cy="${round(y, 2)}" r="2.5" fill="#2563eb"/>`);
+    return `${command} ${round(x, 2)} ${round(y, 2)}`;
   }).join(" ");
   const body = [
-    axisFrame(),
+    axisFrame(yMax),
     `<path d="${path}" fill="none" stroke="#2563eb" stroke-width="2.5"/>`,
+    ...markers,
     `<text x="${PLOT.left}" y="${HEIGHT - 28}" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">${escapeXml(points[0].date)}</text>`,
     `<text x="${WIDTH - PLOT.right}" y="${HEIGHT - 28}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">${escapeXml(points.at(-1)?.date ?? "")}</text>`,
   ].join("");
-  return readyFigure(label, "Daily network PM2.5 timeseries generated from valid daily means.", body);
+  return readyFigure(label, "Daily network PM2.5 on a calendar-date axis; gaps indicate unavailable daily means.", body);
 }
 
 function renderWind(plan: ReportGenerationPlan, label: string): GeneratedReportFigure {
-  const sectors = plan.options.sourceAttribution.sectors;
+  const sectors = plan.options.sourceAttribution.sectors.filter((sector) => reportSourceDirectionAngle(sector.direction) !== null);
   if (!sectors.length) return placeholderFigure(label, "Needs directional source sectors.");
   const cx = 360;
   const cy = 190;
@@ -547,8 +615,8 @@ function renderWind(plan: ReportGenerationPlan, label: string): GeneratedReportF
       const y = cy + Math.sin(angle) * (radius + 22) + 4;
       return `<text x="${x}" y="${y}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="700" fill="#475569">${direction}</text>`;
     }),
-    ...sectors.map((sector, index) => {
-      const angle = directionAngle(sector.direction, index, sectors.length);
+    ...sectors.map((sector) => {
+      const angle = reportSourceDirectionAngle(sector.direction) ?? 0;
       const radians = (angle - 90) * Math.PI / 180;
       const x = cx + Math.cos(radians) * radius;
       const y = cy + Math.sin(radians) * radius;
@@ -560,22 +628,7 @@ function renderWind(plan: ReportGenerationPlan, label: string): GeneratedReportF
     }),
     `<text x="360" y="326" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" fill="#64748b">Hotspot sensor: ${escapeXml(plan.options.sourceAttribution.hotspotSensorLabel ?? plan.options.sourceAttribution.hotspotSensorId ?? "not specified")}; wind source: ${escapeXml(plan.options.sourceAttribution.windSourceLabel ?? "not specified")}.</text>`,
   ].join("");
-  return readyFigure(label, "Directional source-sector chart generated from configured attribution inputs.", body);
-}
-
-function directionAngle(direction: string, index: number, count: number): number {
-  const normalized = direction.trim().toLowerCase();
-  const lookup: Record<string, number> = {
-    north: 0,
-    northeast: 45,
-    east: 90,
-    southeast: 135,
-    south: 180,
-    southwest: 225,
-    west: 270,
-    northwest: 315,
-  };
-  return lookup[normalized] ?? (index / Math.max(1, count)) * 360;
+  return readyFigure(label, "Configured directional context only; measured wind and PM2.5 contributions are not calculated.", body);
 }
 
 function renderBarFigure(label: string, subtitle: string, rows: readonly { label: string; value: number | null; color: string }[], axisLabel: string, fixedMax?: number): GeneratedReportFigure {
@@ -630,7 +683,6 @@ export function buildReportFigure(
     case "monthly-p98-tile":
       return renderMonthlyTile(summary, figure.label, "p98DailyPm25");
     case "seasonal-diurnal":
-    case "diurnal-wildfire-comparison":
       return renderDiurnal(summary, figure.label);
     case "weekday-pattern":
       return renderWeekday(summary, figure.label);
@@ -643,7 +695,6 @@ export function buildReportFigure(
     case "seasonal-percent-difference-ranking":
       return renderSeasonalPercentRanking(summary, figure.label);
     case "annual-idw":
-    case "seasonal-idw":
       return renderIdw(plan, summary, figure.label);
     case "wind-contribution":
       return renderWind(plan, figure.label);

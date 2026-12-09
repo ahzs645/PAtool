@@ -75,6 +75,9 @@ describe("document-kit report export", () => {
     expect(figures.some((figure) => figure.status === "placeholder")).toBe(true);
     expect(document.getElementsByTagNameNS(W, "tbl")).toHaveLength(tables.length);
     expect(document.getElementsByTagNameNS(W, "tblHeader")).toHaveLength(tables.length);
+    expect(document.getElementsByTagNameNS(W, "cantSplit")).toHaveLength(
+      tables.reduce((count, table) => count + table.rows.length + 1, 0),
+    );
     expect(document.getElementsByTagNameNS(W, "drawing")).toHaveLength(figures.length);
     expect(Array.from(document.getElementsByTagNameNS(WP, "docPr"), (drawing) => drawing.getAttribute("descr")))
       .toEqual(figures.map((figure) => figure.altText));

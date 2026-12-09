@@ -34,6 +34,7 @@
     "prebuild": "npm run document-kit:build",
     "pretest": "npm run dependencies:build",
     "test:report-docx": "node scripts/check_report_docx.mjs",
+    "test:reports": "node scripts/check_reports.mjs",
     "test:shared-maps": "node scripts/check_shared_maps.mjs"
   },
   "devDependencies": {

@@ -1,4 +1,4 @@
-import type { PasRecord } from "../domain";
+import type { PasCollection, PasRecord } from "../domain";
 
 export type ReportSectionId =
   | "front-matter"
@@ -81,7 +81,7 @@ export const PURPLEAIR_REPORT_SECTION_DEFINITIONS: readonly ReportSectionDefinit
   {
     id: "spatial-results",
     title: "Spatial variability",
-    purpose: "Sensor correlations, daily distributions, relative hotspot/coldspot rankings, IDW maps, and wind attribution.",
+    purpose: "Sensor correlations, daily distributions, relative hotspot/coldspot rankings, IDW maps, and configured source-sector context.",
   },
   {
     id: "recommendations",
@@ -195,7 +195,7 @@ export const PURPLEAIR_REPORT_FIGURE_SPECS: readonly ReportFigureSpec[] = [
   },
   {
     id: "annual-idw",
-    label: "Annual IDW hotspot/coldspot surface",
+    label: "Report-period IDW hotspot/coldspot surface",
     sectionId: "spatial-results",
     kind: "idw",
     required: false,
@@ -211,11 +211,11 @@ export const PURPLEAIR_REPORT_FIGURE_SPECS: readonly ReportFigureSpec[] = [
   },
   {
     id: "wind-contribution",
-    label: "Wind-direction contribution for hotspot sensor",
+    label: "Configured source-sector context",
     sectionId: "spatial-results",
     kind: "wind",
     required: false,
-    inputs: ["hotspot PM2.5", "wind direction", "wildfire exclusion dates"],
+    inputs: ["selected sensor", "wind-source label", "configured compass sectors"],
   },
   {
     id: "co-location",
@@ -272,7 +272,7 @@ export const DEFAULT_PURPLEAIR_REPORT_QC_SETTINGS: ReportQcSettings = {
   requiredValidSeasons: 6,
   percentile: 0.98,
   aqoDailyThreshold: 25,
-  correctionModelLabel: "Nilson et al. 2022 Model 2",
+  correctionModelLabel: "Uncorrected A/B channel mean",
 };
 
 export type ReportSensorSelection = {
@@ -383,6 +383,8 @@ export type ReportSeriesRequest = {
 export type ReportGenerationPlan = {
   title: string;
   communityName: string;
+  /** Source of the supplied sensor collection; optional for existing plan consumers. */
+  dataSource?: PasCollection["source"];
   period: ReportPeriod;
   sensors: PasRecord[];
   sections: ReportSectionDefinition[];

@@ -1,6 +1,7 @@
 import { formatInTimeZone } from "date-fns-tz";
 
 import type { PatPoint, PatSeries } from "../domain";
+import { reportPeriodBounds, type ReportPeriodBounds } from "./period";
 import {
   DEFAULT_PURPLEAIR_REPORT_QC_SETTINGS,
   type ReportDailyMetric,
@@ -58,21 +59,9 @@ function percentile(values: readonly number[], fraction: number): number | null 
   return sorted[lower] * (1 - weight) + sorted[upper] * weight;
 }
 
-function parseBoundary(value: string | undefined, endOfDay: boolean): number | null {
-  if (!value) return null;
-  const parsed = new Date(value);
-  if (!Number.isFinite(parsed.getTime())) return null;
-  if (endOfDay && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    parsed.setUTCHours(23, 59, 59, 999);
-  }
-  return parsed.getTime();
-}
-
-function pointWithinPeriod(point: PatPoint, period: ReportPeriod): boolean {
+function pointWithinPeriod(point: PatPoint, { start, end }: ReportPeriodBounds): boolean {
   const timestamp = new Date(point.timestamp).getTime();
   if (!Number.isFinite(timestamp)) return false;
-  const start = parseBoundary(period.start, false);
-  const end = parseBoundary(period.end, true);
   if (start !== null && timestamp < start) return false;
   if (end !== null && timestamp > end) return false;
   return true;
@@ -156,48 +145,45 @@ function validPointPm25(point: PatPoint, qc: ReportQcSettings): number | null {
   return average;
 }
 
-function computeDateRange(series: PatSeries, period: ReportPeriod, hourly: readonly HourlyMetric[]): DateRange {
+function computeDateRange(series: PatSeries, period: ReportPeriod, bounds: ReportPeriodBounds): DateRange {
   const timezone = series.meta.timezone;
-  const firstHourly = hourly[0]?.date ?? null;
-  const lastHourly = hourly.at(-1)?.date ?? null;
-  const firstPointDate = series.points.find((point) => pointWithinPeriod(point, period));
-  const lastPointDate = [...series.points].reverse().find((point) => pointWithinPeriod(point, period));
+  const dates = series.points.filter((point) => pointWithinPeriod(point, bounds))
+    .map((point) => dateKeyForTimestamp(point.timestamp, timezone)).filter((date): date is string => date !== null).sort();
 
   return {
     startDate:
       dateKeyForBoundary(period.start, timezone) ??
-      firstHourly ??
-      (firstPointDate ? dateKeyForTimestamp(firstPointDate.timestamp, timezone) : null),
+      dates[0] ?? null,
     endDate:
       dateKeyForBoundary(period.end, timezone) ??
-      lastHourly ??
-      (lastPointDate ? dateKeyForTimestamp(lastPointDate.timestamp, timezone) : null),
+      dates.at(-1) ?? null,
   };
 }
 
-function computeHourlyMetrics(series: PatSeries, qc: ReportQcSettings, period: ReportPeriod): HourlyMetric[] {
+function computeHourlyMetrics(series: PatSeries, qc: ReportQcSettings, bounds: ReportPeriodBounds): HourlyMetric[] {
   const timezone = series.meta.timezone;
   const buckets = new Map<string, number[]>();
 
   for (const point of series.points) {
-    if (!pointWithinPeriod(point, period)) continue;
+    if (!pointWithinPeriod(point, bounds)) continue;
     const value = validPointPm25(point, qc);
     if (value === null) continue;
     const date = new Date(point.timestamp);
-    const hourKey = formatInTimeZone(date, timezone, "yyyy-MM-dd'T'HH");
+    // Preserve the offset so the repeated fall-back hour remains two distinct elapsed hours.
+    const hourKey = formatInTimeZone(date, timezone, "yyyy-MM-dd'T'HH:00:00xxx");
     const values = buckets.get(hourKey) ?? [];
     values.push(value);
     buckets.set(hourKey, values);
   }
 
   return [...buckets.entries()]
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .sort(([left], [right]) => Date.parse(left) - Date.parse(right))
     .map(([hourKey, values]) => {
       const date = hourKey.slice(0, 10);
       const { year, month } = dateParts(date);
       return {
         sensorId: series.meta.sensorId,
-        timestamp: `${hourKey}:00`,
+        timestamp: hourKey,
         date,
         month: date.slice(0, 7),
         season: reportSeasonForMonth(month),
@@ -349,8 +335,9 @@ export function computeReportSensorMetrics(
   qcSettings: Partial<ReportQcSettings> = {},
 ): ReportSensorMetrics {
   const qc = { ...DEFAULT_PURPLEAIR_REPORT_QC_SETTINGS, ...qcSettings };
-  const hourly = computeHourlyMetrics(series, qc, period);
-  const range = computeDateRange(series, period, hourly);
+  const bounds = reportPeriodBounds(period, series.meta.timezone);
+  const hourly = computeHourlyMetrics(series, qc, bounds);
+  const range = computeDateRange(series, period, bounds);
   const expectedDates = enumerateDateKeys(range.startDate, range.endDate);
   const daily = computeDailyMetrics(series.meta.sensorId, hourly, expectedDates, qc);
   const validDailyValues = daily.map((row) => row.meanPm25).filter(isFiniteNumber);

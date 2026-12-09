@@ -1,11 +1,12 @@
 import { renderRasterTileSnapshot } from "@pgmaps/geo-toolkit/map/raster-snapshot";
-import type {
-  ReportDocument,
-  ReportDocumentBlock,
-  ReportDocumentDocxFigureAsset,
-  ReportGenerationPlan,
-  ReportNetworkSummary,
-  ReportSensorMetrics,
+import {
+  renderReportMapMarkers,
+  type ReportDocument,
+  type ReportDocumentBlock,
+  type ReportDocumentDocxFigureAsset,
+  type ReportGenerationPlan,
+  type ReportNetworkSummary,
+  type ReportSensorMetrics,
 } from "@patool/shared";
 
 type FigureBlock = Extract<ReportDocumentBlock, { kind: "figure" }>;
@@ -76,10 +77,6 @@ function escapeXml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function shortLabel(value: string, max = 22): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}.`;
-}
-
 function heatColor(value: number | null, min: number, max: number): string {
   if (value === null || !Number.isFinite(value)) return "#f8fafc";
   const t = Math.max(0, Math.min(1, (value - min) / Math.max(0.001, max - min)));
@@ -111,10 +108,13 @@ async function basemapSensorFigure(
 ): Promise<FigureBlock> {
   const metrics = sensorMetricById(summary);
   const points = plan.sensors
-    .filter((sensor) => Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude))
+    .map((sensor, index) => ({ ...sensor, mapNumber: index + 1 }))
+    .filter((sensor) => Number.isFinite(sensor.latitude) && Number.isFinite(sensor.longitude)
+      && Math.abs(sensor.latitude) <= 90 && Math.abs(sensor.longitude) <= 180)
     .map((sensor) => ({
       id: sensor.id,
       label: sensor.label,
+      mapNumber: sensor.mapNumber,
       latitude: sensor.latitude,
       longitude: sensor.longitude,
       meanPm25: metrics.get(sensor.id)?.meanPm25 ?? null,
@@ -144,20 +144,13 @@ async function basemapSensorFigure(
     const means = points.map((point) => point.meanPm25).filter(isFiniteNumber);
     const meanMin = means.length ? Math.min(...means) : 0;
     const meanMax = means.length ? Math.max(...means) : 1;
-    const markers = points.map((point, index) => {
+    const markers = renderReportMapMarkers(points.map((point) => {
       const position = mosaic.project([point.longitude, point.latitude]);
-      const projected = { x: MAP.left + position.x, y: MAP.top + position.y };
-      const fill = heatColor(point.meanPm25, meanMin, meanMax);
-      const labelAnchor = projected.x > MAP.left + MAP.width - 160 ? "end" : "start";
-      const labelOffset = labelAnchor === "end" ? -14 : 14;
-      return [
-        `<circle cx="${projected.x}" cy="${projected.y}" r="9" fill="${fill}" stroke="#0f172a" stroke-width="1.4"/>`,
-        `<circle cx="${projected.x}" cy="${projected.y}" r="13" fill="none" stroke="#ffffff" stroke-width="2" opacity="0.9"/>`,
-        `<text x="${projected.x}" y="${projected.y + 4}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="8" font-weight="700" fill="#0f172a">${index + 1}</text>`,
-        `<text x="${projected.x + labelOffset}" y="${projected.y + 4}" text-anchor="${labelAnchor}" paint-order="stroke" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#111827">${escapeXml(shortLabel(point.label))}</text>`,
-      ].join("");
-    }).join("");
-    const caption = `Sensor location map. ${basemapDescription} Marker color follows report-period mean PM2.5.`;
+      return { x: MAP.left + position.x, y: MAP.top + position.y, mapNumber: point.mapNumber,
+        label: point.label, fill: heatColor(point.meanPm25, meanMin, meanMax) };
+    }));
+    const crowded = markers.omittedLabels ? ` ${markers.omittedLabels} crowded callouts omitted; all sensors remain in the inventory.` : "";
+    const caption = `Sensor location map. ${basemapDescription} Marker color follows report-period mean PM2.5. Numbered callouts refer to Map # in the sensor inventory table.${crowded}`;
     const svg = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${block.width}" height="${block.height}" viewBox="0 0 ${block.width} ${block.height}" role="img" aria-label="${escapeXml(block.label)}">`,
       "<rect width=\"100%\" height=\"100%\" rx=\"10\" fill=\"#ffffff\"/>",
@@ -165,9 +158,10 @@ async function basemapSensorFigure(
       `<text x="24" y="30" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#111827">${escapeXml(block.label)}</text>`,
       `<text x="24" y="52" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#64748b">${escapeXml(basemapDescription)}</text>`,
       `<clipPath id="sensor-map-clip"><rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}"/></clipPath>`,
-      `<g clip-path="url(#sensor-map-clip)"><image href="${mosaic.imageDataUrl}" x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" preserveAspectRatio="none"/><rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" fill="#ffffff" opacity="0.12"/>${markers}</g>`,
+      `<g clip-path="url(#sensor-map-clip)"><image href="${mosaic.imageDataUrl}" x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" preserveAspectRatio="none"/><rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" fill="#ffffff" opacity="0.12"/>${markers.svg}</g>`,
       `<rect x="${MAP.left}" y="${MAP.top}" width="${MAP.width}" height="${MAP.height}" fill="none" stroke="#94a3b8"/>`,
       "<text x=\"70\" y=\"320\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"10\" fill=\"#64748b\">Map data: OpenStreetMap contributors. Marker color follows mean PM2.5.</text>",
+      "<text x=\"70\" y=\"336\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"10\" fill=\"#64748b\">Numbered callouts refer to Map # in the sensor inventory table.</text>",
       "</svg>",
     ].join("");
 
@@ -175,7 +169,7 @@ async function basemapSensorFigure(
       ...block,
       svg,
       caption,
-      altText: `${block.label}. ${basemapDescription} Zoom ${mosaic.zoom}.`,
+      altText: `${block.label}. ${basemapDescription} Zoom ${mosaic.zoom}. Numbered callouts refer to the sensor inventory.${crowded}`,
       status: "ready",
     };
   } catch (error) {

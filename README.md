@@ -54,6 +54,8 @@ Root development, build, typecheck, and test commands prepare the kit automatica
 using its own pinned build tools. The kit stays outside the npm workspaces and is
 loaded only when an export needs it. See [the integration guide](docs/document-kit.md)
 for clean-checkout setup, validation, and the submodule update workflow.
+The [report validation guide](docs/report-validation.md) covers configuration,
+empty-data behavior, source provenance, and the separate evaluation/QA reports.
 
 ## Optional live and LAN data
 

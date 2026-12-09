@@ -72,9 +72,9 @@ export default function SensorEvaluationPage() {
   const stratCols: Column<typeof stratT.rows[number]>[] = [
     { key: "bin", header: "Bin", render: (row) => row.bin.label },
     { key: "n", header: "N", render: (row) => row.stats.n },
-    { key: "r", header: "r", render: (row) => row.stats.r.toFixed(2) },
-    { key: "rmse", header: "RMSE", render: (row) => row.stats.RMSE.toFixed(2) },
-    { key: "mb", header: "Bias", render: (row) => row.stats.MB.toFixed(2) },
+    { key: "r", header: "r", render: (row) => row.stats.n > 1 ? row.stats.r.toFixed(2) : "-" },
+    { key: "rmse", header: "RMSE", render: (row) => row.stats.n ? row.stats.RMSE.toFixed(2) : "-" },
+    { key: "mb", header: "Bias", render: (row) => row.stats.n ? row.stats.MB.toFixed(2) : "-" },
     { key: "share", header: "Share", render: (row) => `${(row.share * 100).toFixed(1)}%` },
   ];
 

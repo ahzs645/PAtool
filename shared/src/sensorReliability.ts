@@ -139,6 +139,17 @@ function pointTime(point: PatPoint): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
+function seriesForDailySoh(series: PatSeries): PatSeries {
+  return {
+    ...series,
+    points: series.points.filter((point) => pointTime(point) !== null).map((point) => ({
+      ...point,
+      pm25A: finiteNumber(point.pm25A) ? point.pm25A : null,
+      pm25B: finiteNumber(point.pm25B) ? point.pm25B : null,
+    })),
+  };
+}
+
 function inferExpectedPoints(series: PatSeries, expectedIntervalMinutes?: number): number {
   const points = series.points;
   if (!points.length) return 0;
@@ -341,8 +352,12 @@ export function summarizeSensorReliabilityDrift(
   options: Pick<SensorReliabilityOptions, "driftDeltaPerDayWatchThreshold" | "driftDeltaPerDayFailThreshold"> = {},
 ): SensorReliabilityDriftTrend {
   const resolved = { ...DEFAULT_OPTIONS, ...options };
-  const metrics = calculateEnhancedSohIndex(series).metrics
-    .filter((metric) => Number.isFinite(new Date(`${metric.date}T00:00:00Z`).getTime()))
+  const pairedSeries = {
+    ...series,
+    points: series.points.filter((point) => pointTime(point) !== null && finiteNumber(point.pm25A) && finiteNumber(point.pm25B)),
+  };
+  const metrics = calculateEnhancedSohIndex(pairedSeries).metrics
+    .filter((metric) => Number.isFinite(new Date(`${metric.date}T00:00:00Z`).getTime()) && Number.isFinite(metric.meanAbsoluteChannelDelta))
     .sort((a, b) => a.date.localeCompare(b.date));
   const xs = metrics.map((metric) => new Date(`${metric.date}T00:00:00Z`).getTime() / 86_400_000);
   const ys = metrics.map((metric) => metric.meanAbsoluteChannelDelta);
@@ -426,7 +441,7 @@ function buildIssues(
     issues.push({
       code: "rma-unavailable",
       severity: "watch",
-      message: "RMA regression is unavailable because fewer than three finite A/B pairs were present.",
+      message: "RMA regression needs at least three finite A/B pairs with variation in both channels.",
     });
   } else if (report.rmaRegression.category !== "pass") {
     issues.push({
@@ -455,7 +470,7 @@ function buildIssues(
       code: report.drift.direction === "unavailable" ? "drift-unavailable" : "drift-degrading",
       severity: report.drift.category,
       message: report.drift.direction === "unavailable"
-        ? "Drift trend needs at least three daily SOH buckets."
+        ? "Drift trend needs at least three daily buckets with finite A/B pairs."
         : "Mean absolute A/B channel delta is increasing over time.",
     });
   }
@@ -487,7 +502,7 @@ export function summarizeSensorReliability(
   const rmaRegression = summarizeSensorReliabilityRmaRegression(series, resolved);
   const barkjohn = summarizeBarkjohnAvailability(series);
   const drift = summarizeSensorReliabilityDrift(series, resolved);
-  const soh = calculateEnhancedSohIndex(series);
+  const soh = calculateEnhancedSohIndex(seriesForDailySoh(series));
 
   const baseReport = {
     sensorId: series.meta.sensorId,
